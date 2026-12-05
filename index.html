@@ -1,0 +1,1540 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Tetris</title>
+<script defer src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root {
+    --bg: #0f1220; --panel: #1a1f35; --line: #2a3152;
+    --text: #e8ebff; --dim: #8b93b8; --accent: #5eead4;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: manipulation; }
+  body {
+    background: radial-gradient(1200px 800px at 50% -10%, #1b2242, var(--bg));
+    color: var(--text); font-family: "Segoe UI", system-ui, sans-serif;
+    user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+    display: flex; flex-direction: column;
+    padding: calc(6px + env(safe-area-inset-top)) 8px calc(6px + env(safe-area-inset-bottom));
+    gap: 8px;
+  }
+  header {
+    flex: none; display: flex; align-items: center; gap: 8px;
+    max-width: 560px; width: 100%; margin: 0 auto;
+  }
+  .stat {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 5px 10px; text-align: center; min-width: 58px;
+  }
+  .stat .lbl { display: block; font-size: 8px; letter-spacing: 1.5px; color: var(--dim); }
+  .stat .val { display: block; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; transition: transform .16s ease-out; } /* display:block so the transform pulse applies (.stat is text-align:center) */
+  .stat.pulse .val { transform: scale(1.15); } /* transform-only pill pulse: no layout shift, zero-scroll invariant holds */
+  #next { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; flex: 1; min-width: 0; max-width: 150px; height: 34px; }
+  /* header cannot shrink below this otherwise; hide NEXT on narrow phones so AUTO stays reachable */
+  @media (max-width: 430px) { #next { display: none; } }
+  /* two pills (AUTO + SLIDE) on a 320px phone: tighten padding so neither is pushed off-screen */
+  @media (max-width: 380px) { .pill { padding: 8px 8px; letter-spacing: 0; } }
+  #holdCv { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; width: 34px; height: 34px; }
+  .pill {
+    flex: none; background: var(--panel); color: var(--dim); border: 1px solid var(--line);
+    border-radius: 10px; padding: 8px 12px; font-size: 11px; font-weight: 700; letter-spacing: 1px;
+    cursor: pointer; touch-action: manipulation;
+  }
+  .pill.on { background: var(--accent); color: #06281f; border-color: var(--accent); }
+  main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  .boardwrap { position: relative; line-height: 0; }
+  #board { background: #0a0d1a; border: 2px solid var(--line); border-radius: 10px; touch-action: none; }
+  .overlay {
+    position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 14px;
+    background: rgba(10,13,26,.85); border-radius: 10px; backdrop-filter: blur(3px);
+    line-height: 1.4;
+  }
+  .overlay h2 { font-size: clamp(20px, 5vh, 30px); letter-spacing: 3px; }
+  .overlay button {
+    background: var(--accent); color: #06281f; border: 0; border-radius: 10px;
+    padding: 12px 30px; font-size: 16px; font-weight: 700; cursor: pointer;
+  }
+  .hidden { display: none !important; }
+  .touch { flex: none; display: none; gap: 8px; justify-content: center; max-width: 560px; width: 100%; margin: 0 auto; }
+  body.touchdev .touch { display: flex; }
+  .touch button {
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    border-radius: 14px; font-size: 20px; flex: 1; max-width: 84px; height: 58px;
+    cursor: pointer; touch-action: manipulation;
+    transition: transform .08s ease-out;
+  }
+  .touch button:active { background: var(--line); transform: scale(0.94); } /* transform-only press scale: the frozen bar never resizes or reflows */
+</style>
+</head>
+<body>
+<header>
+  <canvas id="holdCv" width="34" height="34" title="Hold (C)"></canvas>
+  <div class="stat"><span class="lbl">SCORE</span><span class="val" id="score">0</span></div>
+  <div class="stat"><span class="lbl">LVL</span><span class="val" id="level">1</span></div>
+  <canvas id="next" width="150" height="34"></canvas>
+  <button id="autoBtn" class="pill" title="Auto-placement mode (A)">AUTO</button>
+  <button id="slideBtn" class="pill" title="AUTO slide-in placements (V)">SLIDE</button>
+</header>
+<main>
+  <div class="boardwrap">
+    <canvas id="board" width="300" height="600"></canvas>
+    <div id="overlay" class="overlay">
+      <h2 id="ovTitle">TETRIS</h2>
+      <button id="ovBtn">Play</button>
+    </div>
+  </div>
+</main>
+<div class="touch">
+  <button data-k="ArrowLeft" aria-label="left">&#9664;</button>
+  <button data-k="softdrop" aria-label="soft drop">&#9660;</button>
+  <button data-k="ArrowRight" aria-label="right">&#9654;</button>
+  <button data-k="rotate" aria-label="rotate">&#8635;</button>
+  <button data-k="drop" aria-label="hard drop">&#9699;</button>
+</div>
+<script>
+function initTelegram() {
+  // SDK is deferred: the game must paint and stay interactive even if telegram.org is slow or unreachable
+  if (!window.Telegram || !Telegram.WebApp) return;
+  Telegram.WebApp.ready();
+  Telegram.WebApp.expand();
+  Telegram.WebApp.setHeaderColor("#0f1220");
+  Telegram.WebApp.setBackgroundColor("#0f1220");
+  if (Telegram.WebApp.disableVerticalSwipes) Telegram.WebApp.disableVerticalSwipes();
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initTelegram);
+else initTelegram();
+if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navigator.maxTouchPoints > 0)
+  document.body.classList.add("touchdev");
+(() => {
+  const COLS = 10, ROWS = 20, CELL = 30;
+  const SHAPES = {
+    I: { m: [[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]], c: "#22d3ee" },
+    J: { m: [[1,0,0],[1,1,1],[0,0,0]], c: "#60a5fa" },
+    L: { m: [[0,0,1],[1,1,1],[0,0,0]], c: "#fb923c" },
+    O: { m: [[1,1],[1,1]], c: "#facc15" },
+    S: { m: [[0,1,1],[1,1,0],[0,0,0]], c: "#4ade80" },
+    T: { m: [[0,1,0],[1,1,1],[0,0,0]], c: "#c084fc" },
+    Z: { m: [[1,1,0],[0,1,1],[0,0,0]], c: "#f87171" },
+  };
+  const TYPES = Object.keys(SHAPES);
+
+  // ---- presentation-only juice: one scalar gates EVERY fx block; all juice
+  // state lives in the side object below and is never written into
+  // grid/cur/score/anim/tween/pendingLock/bestCache. FX===0 draws exactly the
+  // pre-juice game. prefers-reduced-motion forces FX=0 at module init.
+  let FX = 1;
+  if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) FX = 0;
+  const fx = {
+    lockFx: null, shakeAmp: 0, shakeT0: 0, shakeDur: 0,
+    popups: Array.from({ length: 4 }, () => ({ x: 0, y: 0, t0: 0, text: "" })),
+    levelFxAt: 0, levelNum: 0,
+    pcBannerAt: 0,                                   // Perfect Clear canvas banner (presentation only)
+    comboN: 0, comboFxAt: 0,
+    spawnFxAt: 0, nextFxAt: 0, rotFxAt: 0,
+    trail: Array.from({ length: 3 }, () => ({ x: 0, y: 0, t0: 0, m: null })),
+    dust: null,
+    lockN: 0, lockCells: Array.from({ length: 8 }, () => ({ dx: 0, dy: 0, t0: 0 })),
+    // ---- round-2 juice structs: all preallocated at module init, all FX-gated,
+    // written only by the fx hooks below and read only by draw(). No logic reads them.
+    dbg: { lock: 0, shake: 0, popup: 0, debris: 0, punch: 0, boot: 0, collapse: 0,
+      zoomPunch: 0, wave: 0, burn: 0, comboRing: 0, comboHex: 0, palette: 0,
+      danger: 0, cabinet: 0, wobble: 0 },
+    slamFxAt: 0,                                   // tetris slam: board punch t0
+    debris: Array.from({ length: 24 }, () => ({ x: 0, y: 0, vx: 0, vy: 0, t0: 0, c: "#ffffff" })),
+    bootAt: 0, overAt: 0,                          // CRT power-on / collapse bookends
+    zoomAmp: 0, lockXl: 0, lockXr: 0, lockYb: 0, lockC: "#ffffff", lockX0: 0, // lock footprint + zoom punch
+    wave: { t0: 0, x: 0, yb: 0, xl: 0, xr: 0, onHard: false }, waveOn: false, // hard-drop shockwave (single slot)
+    comboRingAt: 0, comboHexAt: 0,                 // combo crescendo tiers
+    hueFrom: 137, hueTo: 137, curHue: 137, palT0: 0, // level-driven palette shift
+    dangerOn: false, dangerLevel: 0, dangerLastT: 0, // breathing vignette state
+    wobAmp: new Float32Array(COLS), wobT0: new Float32Array(COLS), wobOff: new Float32Array(COLS), // impact-column inertia
+  };
+  // firing counters snapshot for the smoke suite (proves hooks fire under FX and gate to zero at FX=0)
+  function fxDbg() { return Object.assign({}, fx.dbg); }
+  function fxSetFx(v) {
+    FX = (typeof v === "number" && isFinite(v)) ? Math.min(1, Math.max(0, v)) : (v ? 1 : 0);
+  }
+  function fxShake(amp, dur) {
+    if (!FX) return;
+    fx.shakeAmp = amp * FX; fx.shakeT0 = performance.now(); fx.shakeDur = dur;
+    fx.dbg.shake++;
+  }
+  function fxPopupAdd(x, y, text) {
+    if (!FX) return; // FX=0 draws exactly the pre-fx game: no slot writes at all
+    fx.dbg.popup++;
+    let slot = null;
+    for (const pp of fx.popups) if (!pp.text) { slot = pp; break; }
+    if (!slot) { // ring of 4 full: drop the oldest
+      slot = fx.popups[0];
+      for (const pp of fx.popups) if (pp.t0 < slot.t0) slot = pp;
+    }
+    slot.x = x; slot.y = y; slot.t0 = performance.now(); slot.text = text;
+  }
+  function fxTrailClear() {
+    for (let i = 0; i < fx.trail.length; i++) { fx.trail[i].t0 = 0; fx.trail[i].m = null; }
+  }
+  function fxInLock(x, y) { // membership test against the preallocated lock-cell list (<=8, no allocs)
+    for (let i = 0; i < fx.lockN; i++) {
+      const c = fx.lockCells[i];
+      if (fx.lockFx.x0 + c.dx === x && c.dy === y) return true;
+    }
+    return false;
+  }
+  function fxReset() { // hygiene on start(): every effect is wall-clock-tied and self-expiring anyway
+    fx.lockFx = null; fx.dust = null; fx.shakeAmp = 0; fx.comboN = 0; fx.comboFxAt = 0;
+    fx.levelFxAt = 0; fx.spawnFxAt = 0; fx.nextFxAt = 0; fx.rotFxAt = 0;
+    fx.pcBannerAt = 0;
+    for (const pp of fx.popups) { pp.text = ""; pp.t0 = 0; }
+    fxTrailClear();
+    // round-2 fields: wave slot, punches, bookends, burn-in stamps, combo tiers,
+    // palette lerp, danger vignette, wobble tables, debris pool, firing counters
+    fx.slamFxAt = 0; fx.zoomAmp = 0; fx.bootAt = 0; fx.overAt = 0;
+    fx.wave.t0 = 0; fx.wave.onHard = false; fx.waveOn = false;
+    fx.comboRingAt = 0; fx.comboHexAt = 0;
+    fx.hueFrom = fx.hueTo = fx.curHue = (1 * 137) % 360; fx.palT0 = 0;
+    fx.dangerOn = false; fx.dangerLevel = 0; fx.dangerLastT = 0;
+    fx.wobAmp.fill(0); fx.wobT0.fill(0); fx.wobOff.fill(0);
+    for (const d of fx.debris) d.t0 = 0;
+    for (const c of fx.lockCells) c.t0 = 0;
+    for (const k in fx.dbg) fx.dbg[k] = 0;
+  }
+
+  // ---- round-2 fx helpers ----------------------------------------------------
+  // piece hues lightened 30% toward white for the phosphor burn-in glow; computed
+  // once at module init so draw() never allocates color strings per frame
+  function fxLighten(hex, f) {
+    const n = parseInt(hex.slice(1), 16);
+    const L = v => Math.round(v + (255 - v) * f);
+    return "#" + ((1 << 24) + (L((n >> 16) & 255) << 16) + (L((n >> 8) & 255) << 8) + L(n & 255)).toString(16).slice(1);
+  }
+  const FX_LIGHT_C = {};
+  for (const t of TYPES) FX_LIGHT_C[t] = fxLighten(SHAPES[t].c, 0.3);
+  // level-palette color strings: lazy 360-entry memos, no per-frame string allocs
+  const PAL_GRID = new Array(360).fill(""), PAL_WASH = new Array(360).fill("");
+  function palGrid(h) { h = ((h | 0) % 360 + 360) % 360; return PAL_GRID[h] || (PAL_GRID[h] = "hsla(" + h + ",40%,55%,0.14)"); }
+  function palWash(h) { h = ((h | 0) % 360 + 360) % 360; return PAL_WASH[h] || (PAL_WASH[h] = "hsl(" + h + ",45%,30%)"); }
+  // tetris slam set-piece: board punch + 24-slot radial debris burst filled from the
+  // cleared-row cells (~1 particle per 1.7 cells). Called from finishClear BEFORE the
+  // row splice so cell colors are still readable. Writes fx.* only.
+  function fxSlamBurst() {
+    const t0 = performance.now();
+    fx.slamFxAt = t0;
+    fx.dbg.punch++;
+    const total = anim.rows.length * COLS; // n=4 => 40 cells for 24 slots
+    const want = Math.min(fx.debris.length, Math.max(1, Math.floor(total / 1.7)));
+    const cxm = COLS * CELL / 2;
+    for (let k = 0; k < want; k++) {
+      const idx = Math.min(total - 1, Math.floor(k * (total / want)));
+      const y = anim.rows[Math.floor(idx / COLS)], x = idx % COLS;
+      const d = fx.debris[k];
+      const px = x * CELL + CELL / 2;
+      const dir = px < cxm ? -1 : 1;
+      // deterministic speed 90-220 px/s (fx never touches Math.random: the rng
+      // stream must stay identical between fx=1 and fx=0 runs)
+      const sp = 90 + (k * 53) % 131;
+      d.x = px; d.y = y * CELL + CELL / 2;
+      d.vx = dir * sp * 0.6; d.vy = -sp;
+      d.t0 = t0; d.c = grid[y][x] || "#ffffff";
+    }
+    fx.dbg.debris += want;
+  }
+  // CRT cabinet overlay: prerendered offscreen canvas (scanlines + vignette),
+  // rebuilt on resize only; draw() blits it with one drawImage per frame.
+  let fxOverlayCv = null;
+  function fxBuildOverlay() {
+    if (!FX || typeof document.createElement !== "function") return;
+    const w = boardCv.width, h = boardCv.height;
+    if (!w || !h) return;
+    if (!fxOverlayCv) fxOverlayCv = document.createElement("canvas");
+    if (fxOverlayCv.width !== w || fxOverlayCv.height !== h) { fxOverlayCv.width = w; fxOverlayCv.height = h; }
+    const octx = fxOverlayCv.getContext("2d");
+    if (!octx || typeof octx.createRadialGradient !== "function") return;
+    octx.setTransform(1, 0, 0, 1, 0, 0);
+    octx.clearRect(0, 0, w, h);
+    octx.fillStyle = "rgba(0,0,0,0.05)"; // 1px scanline every 3 device px
+    for (let y = 0; y < h; y += 3) octx.fillRect(0, y, w, 1);
+    const g = octx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.sqrt(w * w + h * h) / 2);
+    g.addColorStop(0, "rgba(0,0,0,0)");
+    g.addColorStop(1, "rgba(0,0,0,0.16)");
+    octx.fillStyle = g;
+    octx.fillRect(0, 0, w, h);
+  }
+  // easeOutBack tuned to a 1.03 overshoot (s=0.9), used by the CRT power-on bookend
+  function fxOutBack(q) { const u = q - 1; return 1 + 1.9 * u * u * u + 0.9 * u * u; }
+
+  const boardCv = document.getElementById("board");
+  const bctx = boardCv.getContext("2d");
+  const holdCv = document.getElementById("holdCv");
+  const hctx = holdCv.getContext("2d");
+  const nextCv = document.getElementById("next");
+  const nctx = nextCv.getContext("2d");
+  const overlay = document.getElementById("overlay");
+  const ovTitle = document.getElementById("ovTitle");
+  const ovBtn = document.getElementById("ovBtn");
+  const autoBtn = document.getElementById("autoBtn");
+  const slideBtn = document.getElementById("slideBtn");
+  const boardbox = document.querySelector("main");
+  let boardQ = 1;
+
+  let grid, cur, holdType, canHold, queue, bag;
+  let score, lines, level, dropTimer, dropInterval, lastTime;
+  // scoring depth (manual play only - the AUTO assist stays combo-agnostic and
+  // depth never fires while autoMode is on): comboStreak = consecutive clearing
+  // locks (comboCount = streak - 1), b2bStreak = consecutive difficult clears
+  // (tetris or T-spin), tspinCount/pcCount = lifetime scored counters for scoreDbg
+  let comboStreak = 0, b2bStreak = 0, tspinCount = 0, pcCount = 0;
+  let running = false, paused = false, gameOver = false, raf = 0;
+  let autoMode = false, slideMode = false, anim = null, tween = null, pendingLock = null, manualRot = false;
+  // last successful rotation (opens the T-spin window); cleared by move/softDrop
+  let rotFlag = false;
+  const miniDpr = Math.min(window.devicePixelRatio || 1, 3);
+
+  function fitMini() {
+    // scale mini-canvas backing stores by DPR so HOLD/NEXT previews stay sharp on HiDPI
+    holdCv.width = Math.round(34 * miniDpr);
+    holdCv.height = Math.round(34 * miniDpr);
+    const w = nextCv.clientWidth || 150;
+    nextCv.width = Math.round(w * miniDpr);
+    nextCv.height = Math.round(34 * miniDpr);
+  }
+
+  function fit() {
+    const w = boardbox.clientWidth, h = boardbox.clientHeight;
+    if (!w || !h) return;
+    const s = Math.min(w / (COLS * CELL), h / (ROWS * CELL), 1.6);
+    const q = Math.min((window.devicePixelRatio || 1) * s, 3);
+    boardCv.width = Math.round(COLS * CELL * q);
+    boardCv.height = Math.round(ROWS * CELL * q);
+    boardCv.style.width = Math.floor(COLS * CELL * s) + "px";
+    boardCv.style.height = Math.floor(ROWS * CELL * s) + "px";
+    boardQ = q;
+    fitMini();
+    fxBuildOverlay(); // CRT cabinet overlay is prerendered; rebuilt on resize only
+    draw();
+  }
+  if (window.ResizeObserver) new ResizeObserver(fit).observe(boardbox);
+  window.addEventListener("resize", fit);
+  window.addEventListener("orientationchange", fit);
+
+  function refillBag() {
+    const b = TYPES.slice();
+    for (let i = b.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [b[i], b[j]] = [b[j], b[i]];
+    }
+    bag = bag.concat(b);
+  }
+  function takeFromBag() {
+    if (bag.length < 7) refillBag();
+    return bag.shift();
+  }
+  function makePiece(type) {
+    const s = SHAPES[type];
+    return { type, baseM: s.m.map(r => r.slice()), m: s.m.map(r => r.slice()), c: s.c,
+             x: Math.floor((COLS - s.m[0].length) / 2), y: 0 };
+  }
+  function collideAt(m, px, py) {
+    for (let y = 0; y < m.length; y++)
+      for (let x = 0; x < m[y].length; x++) {
+        if (!m[y][x]) continue;
+        const nx = px + x, ny = py + y;
+        if (nx < 0 || nx >= COLS || ny >= ROWS) return true;
+        if (ny >= 0 && grid[ny][nx]) return true;
+      }
+    return false;
+  }
+  function collide(p, dx = 0, dy = 0, m = p.m) { return collideAt(m, p.x + dx, p.y + dy); }
+  function rotate(m, dir) {
+    const n = m.length;
+    const r = Array.from({ length: n }, () => Array(n).fill(0));
+    for (let y = 0; y < n; y++)
+      for (let x = 0; x < n; x++)
+        r[y][x] = dir > 0 ? m[n - 1 - x][y] : m[x][n - 1 - y];
+    return r;
+  }
+  function tryRotate(dir) {
+    if (pendingLock) return; // the glide target is already chosen: rotating mid-glide would stamp a rotated matrix onto the snapped placement
+    manualRot = true; // user picked an orientation: AUTO stops overriding this piece
+    const r = rotate(cur.m, dir);
+    for (const kick of [0, -1, 1, -2, 2]) {
+      if (!collideAt(r, cur.x + kick, cur.y)) {
+        cur.m = r; cur.x += kick; bestDirty = true;
+        rotFlag = true; // last successful rotation: opens the T-spin window (cleared by move/softDrop)
+        // rotate micro-pop (presentation only): rate-limited to one pop per 60ms
+        if (FX && !anim) {
+          const n = performance.now();
+          if (n - fx.rotFxAt >= 60) fx.rotFxAt = n;
+        }
+        return;
+      }
+    }
+  }
+
+  // ---- AUTO mode: game picks the best rotation + resting spot (incl. slide-in
+  // kicks at the bottom); the player only steers left/right ----
+  function scorePlacement(m, px, py) {
+    const g = grid.map(r => r.slice());
+    for (let y = 0; y < m.length; y++)
+      for (let x = 0; x < m[y].length; x++)
+        if (m[y][x] && py + y >= 0 && py + y < ROWS) g[py + y][px + x] = 1;
+    let cleared = 0;
+    for (let y = ROWS - 1; y >= 0; y--) if (g[y].every(v => v)) { g.splice(y, 1); g.unshift(Array(COLS).fill(0)); cleared++; y++; }
+    let agg = 0, holes = 0, bump = 0;
+    const hs = [];
+    for (let x = 0; x < COLS; x++) {
+      let h = 0;
+      for (let y = 0; y < ROWS; y++) if (g[y][x]) { h = ROWS - y; break; }
+      hs.push(h); agg += h;
+      for (let y = ROWS - h; y < ROWS; y++) if (!g[y][x]) holes++;
+    }
+    for (let x = 0; x < COLS - 1; x++) bump += Math.abs(hs[x] - hs[x + 1]);
+    // w_clear demoted from 14: a clear must stay beatable by stack shape, or the
+    // assist always routes to any clear (measured: margins +20..+27 vs deltas ~7)
+    return 5 * cleared - 0.51 * agg - 0.42 * holes - 0.18 * bump;
+  }
+  // Interactive placement search: for the player's current column, evaluate each
+  // orientation as a straight drop from above (gravity only - no lateral slides
+  // and no mid-search rotations, so the game never plans a route or moves the
+  // piece sideways for the player). The best variant of the hovered column is
+  // drawn as the shadow and committed as the lock. Independent of cur.y, so the
+  // ghost stays stable while the piece falls; steering re-selects per column.
+  function resolveBest() {
+    if (!cur) return null;
+    const rots = [cur.baseM];
+    for (let i = 1; i < 4; i++) rots.push(rotate(rots[i - 1], 1));
+    const kCur = rots.findIndex(r => sameM(r, cur.m));
+    const anchor = cur.x; // the player's column at search time
+    let best = null;
+    // deterministic tie-break: score, then the orientation the player has now,
+    // then shallower, then closer to the player's column, then column order -
+    // never accidental search order. With SLIDE off every candidate sits at
+    // cur.x, so the last two terms can never fire: the off path is unchanged.
+    const wins = (sc, k, y, x) => {
+      if (!best) return true;
+      if (sc !== best.sc) return sc > best.sc;
+      if (k === kCur) return best.k !== kCur;
+      if (best.k === kCur) return false;
+      if (y !== best.y) return y < best.y;
+      if (x !== best.x) return Math.abs(x - anchor) < Math.abs(best.x - anchor);
+      return x < best.x;
+    };
+    if (autoMode && slideMode && !manualRot) {
+      // SLIDE: the same assist, widened. Candidates: anchor column +-4, all four
+      // orientations, straight drops plus a bounded tuck (up to 4 lateral slide
+      // steps of +-1 at rest height, then re-drop) from every rest state. The
+      // slid-in placement joins the per-column option set, so the shadow offers
+      // it while steering and lock()/hardDrop() glide into it through applyBest.
+      const seen = new Set();
+      let evals = 0;
+      const MAX_EVALS = 64; // scorePlacement copies the grid: keep a recompute bounded
+      const offer = (m, k, px, py) => {
+        // never partially above the board (lock() would silently drop those cells)
+        if (m.some((row, ry) => row.some((v, rx) => v && py + ry < 0))) return;
+        const key = k + "|" + px + "|" + py;
+        if (seen.has(key)) return;
+        if (evals >= MAX_EVALS) return;
+        seen.add(key);
+        evals++;
+        // same rotation-adoption threshold as the column-local search, plus a
+        // drift penalty: the slide assist must not reward lateral travel for its
+        // own sake (assist, not autopilot) - on a featureless board the anchor
+        // column wins and the |dx| tie-breaks never even have to fight bumpiness.
+        const sc = scorePlacement(m, px, py) - (sameM(m, cur.baseM) ? 0 : 3)
+                 - 0.5 * Math.abs(px - anchor);
+        if (wins(sc, k, py, px)) best = { sc, m, x: px, y: py, k };
+      };
+      for (let dx = -4; dx <= 4; dx++) {
+        const px = anchor + dx;
+        for (let k = 0; k < 4; k++) {
+          const m = rots[k];
+          if (collideAt(m, px, cur.y)) continue; // orientation not legal at the piece's current height
+          let y = cur.y;
+          while (!collideAt(m, px, y + 1)) y++; // straight drop to rest
+          offer(m, k, px, y);
+          // bounded tuck: up to 4 lateral slide steps from each rest state
+          let frontier = [{ x: px, y }];
+          for (let step = 0; step < 4 && frontier.length; step++) {
+            const next = [];
+            for (const st of frontier) {
+              for (const dir of [-1, 1]) {
+                const nx = st.x + dir;
+                if (collideAt(m, nx, st.y)) continue; // slide at rest height only
+                let ny = st.y;
+                while (!collideAt(m, nx, ny + 1)) ny++; // re-drop after the slide
+                offer(m, k, nx, ny);
+                next.push({ x: nx, y: ny });
+              }
+            }
+            frontier = next;
+          }
+        }
+      }
+    } else {
+      // SLIDE off: today's column-local gravity-only search, byte for byte
+      for (let k = 0; k < 4; k++) {
+        const m = rots[k];
+        if (collideAt(m, cur.x, cur.y)) continue; // orientation not legal at the piece's current height
+        let y = cur.y;
+        while (!collideAt(m, cur.x, y + 1)) y++; // gravity only from here: no route planning
+        // resting state: candidate placement; never partially above the board
+        // (lock() would silently drop those cells)
+        if (m.some((row, ry) => row.some((v, rx) => v && y + ry < 0))) continue;
+        // rotation-adoption threshold: an orientation other than the spawn matrix
+        // wins the hovered spot only if it is genuinely better (no phantom swaps)
+        const sc = scorePlacement(m, cur.x, y) - (sameM(m, cur.baseM) ? 0 : 3);
+        if (wins(sc, k, y, cur.x)) best = { sc, m, x: cur.x, y, k };
+      }
+    }
+    if (best) {
+      // rows this exact placement would clear; the ghost highlights them and
+      // lock() stamps the same cached placement, so the highlight cannot lie
+      const g2 = grid.map(r => r.slice());
+      best.m.forEach((row, y) => row.forEach((v, x) => { if (v) g2[best.y + y][best.x + x] = 1; }));
+      best.clears = [];
+      for (let y = 0; y < ROWS; y++) if (g2[y].every(v => v)) best.clears.push(y);
+    }
+    return best;
+  }
+  // single source of truth: the ghost shadow and the landing commit read the
+  // SAME cached result, so "what you see is where it lands" holds by construction
+  let bestCache = null, bestDirty = true;
+  function curBest() {
+    if (bestDirty) { bestCache = resolveBest(); bestDirty = false; }
+    return bestCache;
+  }
+  function sameM(a, b) { return a.length === b.length && a.every((row, y) => row.every((v, x) => v === b[y][x])); }
+  function applyBest(best) {
+    if (sameM(best.m, cur.m) && best.x === cur.x && best.y === cur.y) return;
+    // logic snaps to the target; draw() glides and cross-fades the old rotation over GLIDE_MS
+    tween = { x0: cur.x, y0: cur.y, m0: cur.m, t0: performance.now() };
+    cur.m = best.m; cur.x = best.x; cur.y = best.y;
+  }
+
+  const GLIDE_MS = 180;
+  const TRAIL_A = [0.10, 0.07]; // hard-drop trail alphas, hoisted so draw() allocates nothing per frame
+
+  function spawn() {
+    cur = makePiece(queue.shift());
+    queue.push(takeFromBag());
+    canHold = true;
+    dropTimer = 0;
+    tween = null;
+    pendingLock = null;
+    manualRot = false;
+    rotFlag = false; // a fresh piece opens no T-spin window
+    fxTrailClear(); // the glide trail never lingers past a spawn
+    if (FX) {
+      // NEXT scale-in + board spawn pop both key off this moment; a retrigger
+      // snaps to the new start so fast play never chains the NEXT motion
+      const n = performance.now();
+      fx.nextFxAt = n;
+      fx.spawnFxAt = n;
+    }
+    if (collide(cur)) { endGame(); return; }
+    bestDirty = true;
+  }
+
+  // ---- line-clear animation ----
+  // tspin/depth are captured at LOCK time so finishClear (which runs after the
+  // anim) scores against the state the clear was earned in: depth = manual play
+  // (!autoMode), the AUTO assist stays combo-agnostic.
+  function startClear(rows, tspin) {
+    const n = rows.length;
+    const parts = [];
+    const per = 5 + n * 5;
+    rows.forEach(y => {
+      for (let x = 0; x < COLS; x++) {
+        const c = grid[y][x];
+        for (let i = 0; i < per; i++)
+          parts.push({ x: x * CELL + CELL / 2, y: y * CELL + CELL / 2,
+            vx: (Math.random() - .5) * (2 + n), vy: -Math.random() * (2 + n * .8) - 1,
+            life: 1, c: Math.random() < .3 ? "#ffffff" : c });
+      }
+    });
+    if (n === 4) for (let i = 0; i < 80; i++)
+      parts.push({ x: Math.random() * COLS * CELL, y: Math.random() * ROWS * CELL * .5,
+        vx: (Math.random() - .5) * 6, vy: Math.random() * 3 + 1, life: 1,
+        c: ["#22d3ee","#c084fc","#facc15","#4ade80","#f87171"][i % 5] });
+    anim = { rows, n, t: 0, dur: 320 + n * 110, parts, tspin: !!tspin, depth: !autoMode };
+  }
+  function finishClear() {
+    if (FX && anim.n === 4) fxSlamBurst(); // tetris slam set-piece; reads the grid BEFORE the splice
+    // ascending: splice+unshift per row leaves rows below the removed one untouched,
+    // so removing top-down keeps every later splice index correct; descending mis-targets
+    anim.rows.slice().sort((a, b) => a - b).forEach(y => {
+      grid.splice(y, 1); grid.unshift(Array(COLS).fill(null));
+    });
+    lines += anim.n;
+    // ---- scoring depth (manual play only; anim.depth was captured at lock time).
+    // The classic table [0,100,300,500,800][n] * (level+1) stays the floor for
+    // every clear, AUTO included; depth bonuses never fire while autoMode is on.
+    const scoreBefore = score;
+    const lvAtScore = level; // the multiplier the score line uses, captured before nl can move level
+    const tspinClear = anim.depth && anim.tspin && anim.n >= 1 && anim.n <= 3;
+    // difficult clear = tetris (4 rows) or a scoring T-spin; B2B pays x1.5 on the
+    // clear score for CONSECUTIVE difficult clears - the first of a chain is plain,
+    // and any non-difficult clear re-opens the window.
+    const difficult = anim.depth && (anim.n === 4 || tspinClear);
+    const b2bApplied = difficult && b2bStreak > 0;
+    let base = [0, 100, 300, 500, 800][anim.n];
+    if (tspinClear) base = [0, 800, 1200, 1600, 0][anim.n]; // T-spin single/double/triple
+    let clearScore = base * (lvAtScore + 1);
+    if (b2bApplied) clearScore = Math.round(clearScore * 1.5);
+    b2bStreak = difficult ? b2bStreak + 1 : 0;
+    score += clearScore;
+    if (anim.depth) {
+      // combo: +50 * comboCount * (level+1), comboCount = consecutive clearing
+      // locks - 1 (the streak itself is maintained in doLock)
+      const comboCount = comboStreak - 1;
+      if (comboCount > 0) score += 50 * comboCount * (lvAtScore + 1);
+      if (tspinClear) tspinCount++;
+      // Perfect Clear: the splice above just emptied the grid
+      if (grid.every(row => row.every(v => !v))) {
+        score += [0, 800, 1200, 1800, 2000][anim.n] * (lvAtScore + 1);
+        pcCount++;
+        if (FX) fx.pcBannerAt = performance.now(); // canvas banner, presentation only
+      }
+    }
+    const nl = Math.floor(lines / 10) + 1;
+    if (nl > level) {
+      level = nl; dropInterval = Math.max(80, 800 - (level - 1) * 70);
+      if (FX) {
+        fx.levelFxAt = performance.now() + 150; fx.levelNum = nl; // banner staggered past the clear flash/popup
+        // level-driven palette shift: lerp the ambient hue toward (level*137)%360 over 800ms
+        fx.hueFrom = fx.curHue; fx.hueTo = (nl * 137) % 360; fx.palT0 = performance.now();
+        fx.dbg.palette++;
+      }
+    }
+    if (FX) {
+      // presentation-only juice block: reads anim/score/level, writes nothing but fx.*
+      const delta = score - scoreBefore; // true delta of this clear, depth bonuses included
+      let sy = 0; anim.rows.forEach(y => { sy += y; });
+      const py = (sy / anim.n) * CELL + CELL / 2;
+      fxPopupAdd(COLS * CELL / 2, py, "+" + delta);
+      // depth text feedback rides the EXISTING popup slots (layout frozen):
+      // combo already has its own COMBO xN draw below; B2B and T-spin get popups
+      if (tspinClear) fxPopupAdd(COLS * CELL / 2, py - 20, "T-SPIN");
+      else if (b2bApplied) fxPopupAdd(COLS * CELL / 2, py - 20, "B2B x1.5");
+      const scoreEl = document.getElementById("score");
+      const statEl = scoreEl && scoreEl.parentNode;
+      if (statEl && statEl.classList) { // pill pulse: transform-only CSS, cleared after 160ms
+        statEl.classList.add("pulse");
+        setTimeout(() => statEl.classList.remove("pulse"), 160);
+      }
+      fx.comboN++; // fx-side read-only counter: never feeds scoring or the placement heuristic
+      if (fx.comboN >= 2) {
+        fx.comboFxAt = performance.now();
+        fx.comboRingAt = fx.comboFxAt; // crescendo ring: one preallocated slot, one shot per tier-up
+        fx.dbg.comboRing++;
+        if (fx.comboN >= 6) { fx.comboHexAt = fx.comboFxAt; fx.dbg.comboHex++; } // hex ring behind the board
+      }
+      // weighted shake fires once here (wall-clock), so it plays over the next piece's first frames
+      let amp = anim.n === 4 ? 6 : anim.n >= 2 ? 2.5 : 0; // tetris slam: heavier 6px punch
+      if (amp > 0) {
+        if (fx.comboN >= 2 && anim.n !== 4) amp = Math.min(5, amp + 0.5 * (fx.comboN - 1));
+        fxShake(amp, anim.n === 4 ? 240 : 120);
+      }
+    }
+    updateHud();
+    anim = null;
+    spawn();
+  }
+  function lock() {
+    // AUTO: piece fell normally; now the game picks the optimal rotation/slot at
+    // the bottom (slide-in kicks included) and glides into it before locking
+    if (autoMode && !manualRot) {
+      const b = curBest();
+      if (b) {
+        const prev = tween;
+        applyBest(b);
+        if (tween && tween !== prev) {
+          pendingLock = { t0: performance.now() };
+          if (FX) { // hard-drop trail slot 0: the glide's start pose (old matrix, old spot)
+            fxTrailClear();
+            fx.trail[0].x = tween.x0; fx.trail[0].y = tween.y0;
+            fx.trail[0].t0 = tween.t0; fx.trail[0].m = tween.m0;
+          }
+          return;
+        }
+      }
+    }
+    // manual (or AUTO with a player-chosen rotation): land on the stack first,
+    // otherwise a hard drop mid-fall would stamp the piece in mid-air
+    let dy = 0;
+    while (!collide(cur, 0, dy + 1)) dy++;
+    cur.y += dy;
+    doLock();
+  }
+  // impact beat (presentation only): record the locked piece for the 100ms squash
+  // window, fire landing dust at the impact row's edges, add the lock-commit shake.
+  // Called from doLock while cur still exists; writes fx.* only.
+  function fxLockSquash() {
+    fx.lockFx = null; // stale-safe: wave/punch hooks below key off a fresh lock only
+    let lowY = -1, minDx = 99, maxDx = -1;
+    cur.m.forEach((row, y) => row.forEach((v, x) => {
+      if (!v) return;
+      if (y > lowY) lowY = y;
+      if (x < minDx) minDx = x;
+      if (x > maxDx) maxDx = x;
+    }));
+    if (lowY < 0) return;
+    const t0 = performance.now();
+    let n = 0;
+    cur.m.forEach((row, y) => row.forEach((v, x) => {
+      if (v && n < 8 && cur.y + y >= 0) { fx.lockCells[n].dx = x; fx.lockCells[n].dy = cur.y + y; fx.lockCells[n].t0 = t0; n++; }
+    }));
+    fx.lockN = n;
+    const y0 = cur.y + lowY; // board row of the impact
+    fx.lockFx = { t0, c: cur.c, x0: cur.x, y0, yLo: Math.max(0, y0 - 1), yHi: y0 };
+    fx.dust = { t0, xl: (cur.x + minDx) * CELL, xr: (cur.x + maxDx + 1) * CELL, yb: (y0 + 1) * CELL };
+    // round-2: footprint + zoom-punch amplitude scaled by fall height (impact row
+    // as proxy), phosphor burn-in stamp, firing counters
+    fx.lockXl = fx.dust.xl; fx.lockXr = fx.dust.xr; fx.lockYb = fx.dust.yb;
+    fx.lockC = cur.c; fx.lockX0 = cur.x;
+    fx.zoomAmp = 0.05 * FX * Math.min(1, y0 / 18); // cap 1.05 at the floor
+    fx.dbg.lock++; fx.dbg.zoomPunch++; fx.dbg.burn++;
+    fxShake(1.5, 80);
+  }
+  function doLock() {
+    // T-spin detection reads the COMMITTED placement only - never re-derived here:
+    // in AUTO the snapped cur IS curBest()'s cached placement by construction
+    // (ghost==landing); in manual play cur already rests on its landing. Rule:
+    // last successful rotation (rotFlag, cleared by move/softDrop) + 3 of the 4
+    // diagonal corners of the T center occupied. Mini T-spins are out of scope.
+    // Depth is manual-only like the rest of the scoring depth (AUTO stays agnostic).
+    let tspinLock = false;
+    if (!autoMode && cur.type === "T" && rotFlag) {
+      const cx = cur.x + 1, cy = cur.y + 1; // T center cell of the 3x3 matrix
+      let corners = 0;
+      for (let dy = -1; dy <= 1; dy += 2)
+        for (let dx = -1; dx <= 1; dx += 2) {
+          const nx = cx + dx, ny = cy + dy;
+          if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS && grid[ny][nx]) corners++;
+        }
+      if (corners >= 3) tspinLock = true;
+    }
+    cur.m.forEach((row, y) => row.forEach((v, x) => {
+      if (v && cur.y + y >= 0) grid[cur.y + y][cur.x + x] = cur.c;
+    }));
+    const full = [];
+    for (let y = 0; y < ROWS; y++) if (grid[y].every(v => v)) full.push(y);
+    // combo streak: consecutive CLEARING locks in manual play; any other lock
+    // (non-clearing, or depth-agnostic AUTO play) resets the chain
+    if (full.length && !autoMode) comboStreak++;
+    else comboStreak = 0;
+    if (FX) {
+      fxLockSquash();
+      if (!full.length) fx.comboN = 0; // a non-clearing lock ends the combo chain
+      if (fx.waveOn && fx.lockFx) {
+        // hard-drop shockwave: single preallocated slot, latest impact wins; the
+        // flag was set by hardDrop() and is consumed here at commit time
+        fx.waveOn = false;
+        fx.wave.t0 = performance.now();
+        fx.wave.x = (fx.lockXl + fx.lockXr) / 2; fx.wave.yb = fx.lockYb;
+        fx.wave.xl = fx.lockXl; fx.wave.xr = fx.lockXr; fx.wave.onHard = true;
+        fx.dbg.wave++;
+        // impact-column stack inertia: amp tables per impact column (+neighbors
+        // delayed 30ms); draw() suppresses offsets while any punch is active
+        const fall = Math.min(1, fx.lockFx.y0 / 8);
+        const c0 = Math.max(0, Math.floor(fx.lockXl / CELL));
+        const c1 = Math.min(COLS - 1, Math.floor((fx.lockXr - 1) / CELL));
+        for (let ci = c0; ci <= c1; ci++) { fx.wobAmp[ci] = 1.5 * FX * fall; fx.wobT0[ci] = fx.wave.t0; }
+        if (c0 > 0) { fx.wobAmp[c0 - 1] = 0.75 * FX * fall; fx.wobT0[c0 - 1] = fx.wave.t0 + 30; }
+        if (c1 < COLS - 1) { fx.wobAmp[c1 + 1] = 0.75 * FX * fall; fx.wobT0[c1 + 1] = fx.wave.t0 + 30; }
+        fx.dbg.wobble++;
+      }
+      // danger vignette target: cache topFilledRow here (logic never reads it)
+      let top = -1;
+      for (let y = 0; y < ROWS; y++) { if (grid[y].some(v => v)) { top = y; break; } }
+      const tgt = top >= 0 && top <= Math.floor(ROWS * 0.25) ? 1 : 0;
+      if (tgt && !fx.dangerOn) fx.dbg.danger++;
+      fx.dangerOn = !!tgt;
+    }
+    cur = null;
+    tween = null;
+    if (full.length) startClear(full, tspinLock);
+    else spawn();
+  }
+
+  function updateHud() {
+    document.getElementById("score").textContent = score;
+    document.getElementById("level").textContent = level;
+  }
+  function cell(ctx, x, y, color, size, alpha = 1, inset = 0) {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.fillRect(x + inset, y + inset, size - 1 - inset * 2, size - 1 - inset * 2);
+    ctx.fillStyle = "rgba(255,255,255,.18)";
+    ctx.fillRect(x + inset, y + inset, size - 1 - inset * 2, 3);
+    ctx.globalAlpha = 1;
+  }
+  function drawMini(ctx, cv, type, w, h) {
+    ctx.clearRect(0, 0, w, h);
+    if (!type) return;
+    const s = SHAPES[type], m = s.m;
+    const size = Math.min(9, (h - 6) / 2, (w - 4) / m[0].length);
+    const ww = m[0].length * size;
+    const rows = m.filter(r => r.some(v => v)).length;
+    const ox = (w - ww) / 2, oy = (h - rows * size) / 2;
+    let row = 0;
+    m.forEach(r => {
+      if (r.some(v => v)) { r.forEach((v, x) => { if (v) cell(ctx, ox + x * size, oy + row * size, s.c, size); }); row++; }
+    });
+  }
+  function draw() {
+    bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
+    bctx.clearRect(0, 0, COLS * CELL, ROWS * CELL);
+    const tNow = performance.now();
+    // CRT bookends: power-on expands the board from the midline over 260ms
+    // (easeOutBack, 1.03 overshoot) with a fading 2px white line; game over
+    // collapses to the midline over 300ms (easeInQuad) + a fading 4px center
+    // dot. Both are pure render transforms; FX=0 keeps bookE=1 (identity).
+    let bookE = 1, bootLineA = 0, overDotA = 0;
+    if (FX && fx.bootAt) {
+      const t = tNow - fx.bootAt;
+      if (t < 0 || t >= 260) fx.bootAt = 0;
+      else {
+        bookE = fxOutBack(t / 260);
+        if (t < 120) bootLineA = 0.8 * (1 - t / 120);
+      }
+    } else if (FX && fx.overAt) {
+      const t = Math.max(0, tNow - fx.overAt);
+      if (t < 300) { const q = t / 300; bookE = Math.max(0.001, 1 - q * q); }
+      else if (t < 450) bookE = 0.001; // expired window: board stays collapsed to the line
+      if (t < 400) overDotA = 0.8 * (1 - t / 400);
+    }
+    if (bookE !== 1)
+      bctx.setTransform(boardQ, 0, 0, boardQ * bookE, 0, boardQ * (ROWS * CELL / 2) * (1 - bookE));
+    // weighted screen shake (presentation only): single-shot damped oscillation,
+    // latest event wins, no queue; wraps board drawing only (hold/NEXT own contexts)
+    let shook = false;
+    if (FX && fx.shakeAmp > 0) {
+      const st = tNow - fx.shakeT0;
+      if (st < 0 || st > fx.shakeDur) fx.shakeAmp = 0;
+      else {
+        const d = fx.shakeAmp * Math.exp(-st / (fx.shakeDur / 3));
+        bctx.translate(d * Math.sin(st * 2 * Math.PI * 20 / 1000), d * Math.cos(st * 2 * Math.PI * 20 / 1000));
+        shook = true;
+      }
+    }
+    // board punches (one-accent rule): the tetris slam punch supersedes the
+    // per-lock zoom-punch while active; both are single scale() compositions
+    let punchS = 1, punchCX = 0, punchCY = 0;
+    if (FX && fx.slamFxAt) {
+      const t = tNow - fx.slamFxAt;
+      if (t < 0 || t >= 240) fx.slamFxAt = 0;
+      else {
+        const q = 1 - t / 240;
+        punchS = 1 + 0.08 * q * q;
+        punchCX = COLS * CELL / 2; punchCY = ROWS * CELL / 2;
+      }
+    }
+    const slamPunch = punchS !== 1;
+    if (!slamPunch && FX && fx.lockFx && fx.zoomAmp > 0) {
+      const lt = tNow - fx.lockFx.t0;
+      if (lt >= 0 && lt < 150) {
+        const q = lt / 150, ease = 1 - (1 - q) * (1 - q); // ease-out decay
+        punchS = 1 + fx.zoomAmp * (1 - ease);
+        punchCX = (fx.lockXl + fx.lockXr) / 2; punchCY = fx.lockYb;
+      }
+    }
+    if (punchS !== 1) {
+      bctx.translate(punchCX, punchCY); bctx.scale(punchS, punchS); bctx.translate(-punchCX, -punchCY);
+      shook = true; // reuse the reset flag: one setTransform back to base after board drawing
+    }
+    // impact-column stack inertia: peripheral sin offsets from preallocated
+    // amp/t0 tables; suppressed while any punch is active, dead after 250ms
+    let wobActive = false;
+    if (FX && punchS === 1) {
+      for (let i = 0; i < COLS; i++) {
+        const t = tNow - fx.wobT0[i];
+        if (fx.wobAmp[i] > 0 && t >= 0 && t < 250) {
+          fx.wobOff[i] = fx.wobAmp[i] * Math.sin(t * 0.045) * Math.exp(-t / 60);
+          wobActive = true;
+        } else fx.wobOff[i] = 0;
+      }
+    }
+    // level-driven ambient palette: lazy 360-entry color memos, 800ms easeOutCubic lerp
+    if (FX) {
+      if (fx.palT0) {
+        const t = tNow - fx.palT0;
+        if (t >= 800) { fx.curHue = fx.hueTo; fx.palT0 = 0; }
+        else if (t >= 0) { const q = t / 800; fx.curHue = fx.hueFrom + (fx.hueTo - fx.hueFrom) * (1 - Math.pow(1 - q, 3)); }
+      }
+      const hue = ((fx.curHue | 0) % 360 + 360) % 360;
+      bctx.globalAlpha = 0.05 * FX; // board bg wash
+      bctx.fillStyle = palWash(hue);
+      bctx.fillRect(0, 0, COLS * CELL, ROWS * CELL);
+      bctx.globalAlpha = 1;
+      bctx.strokeStyle = palGrid(hue);
+    } else bctx.strokeStyle = "rgba(255,255,255,.05)";
+    for (let x = 1; x < COLS; x++) { bctx.beginPath(); bctx.moveTo(x * CELL, 0); bctx.lineTo(x * CELL, ROWS * CELL); bctx.stroke(); }
+    for (let y = 1; y < ROWS; y++) { bctx.beginPath(); bctx.moveTo(0, y * CELL); bctx.lineTo(COLS * CELL, y * CELL); bctx.stroke(); }
+    // lock-squash window (first 100ms after a lock): the locked piece's bottom two
+    // rows redraw scaled around the impact edge; rows inside a clear are skipped.
+    // lockFx lives 150ms so the zoom-punch can key off its t0 without a new timer.
+    let squash = null;
+    if (FX && fx.lockFx) {
+      const lt = tNow - fx.lockFx.t0;
+      if (lt < 0 || lt >= 150) fx.lockFx = null;
+      else if (lt < 100) squash = lt;
+    }
+    const clearRows = anim ? anim.rows : [];
+    const p = anim ? anim.t / anim.dur : 0;
+    grid.forEach((row, y) => row.forEach((v, x) => {
+      if (!v) return;
+      const bx = wobActive ? x * CELL + fx.wobOff[x] : x * CELL;
+      if (clearRows.includes(y)) {
+        const a = Math.max(0, 1 - p);
+        cell(bctx, bx, y * CELL, v, CELL, a, (1 - a) * 10);
+        bctx.globalAlpha = a * .8;
+        bctx.fillStyle = "#ffffff";
+        bctx.fillRect(bx, y * CELL, CELL - 1, CELL - 1);
+        bctx.globalAlpha = 1;
+      } else if (squash !== null && y >= fx.lockFx.yLo && y <= fx.lockFx.yHi && fxInLock(x, y)) {
+        // squash keyframes: vertical 1.0 -> 0.80 -> 1.05 -> 1.0, horizontal inverse
+        // (1.12 at 0.80); anchored on the cell's bottom edge, centered horizontally.
+        // Two fillRects, no per-cell save/restore.
+        const q = squash / 100;
+        const sv = q < 0.5 ? 1 - 0.4 * q : q < 0.8 ? 0.8 + 0.25 * ((q - 0.5) / 0.3) : 1.05 - 0.05 * ((q - 0.8) / 0.2);
+        const w = (CELL - 1) * (1.6 - 0.6 * sv), h = (CELL - 1) * sv;
+        const cx = bx + (CELL - 1) / 2, yb = y * CELL + (CELL - 1);
+        bctx.globalAlpha = FX;
+        bctx.fillStyle = v;
+        bctx.fillRect(cx - w / 2, yb - h, w, h);
+        bctx.fillStyle = "rgba(255,255,255,.18)";
+        bctx.fillRect(cx - w / 2, yb - h, w, 3);
+        bctx.globalAlpha = 1;
+      } else cell(bctx, bx, y * CELL, v, CELL);
+    }));
+    // phosphor burn-in: locked cells glow with their lightened hue for 2s after
+    // the lock ('lighter' composite, no shadowBlur, <=8 cells from the lockCells pool)
+    if (FX && fx.lockN > 0) {
+      bctx.globalCompositeOperation = "lighter";
+      for (let i = 0; i < fx.lockN; i++) {
+        const c = fx.lockCells[i];
+        if (!c.t0) continue;
+        const t = tNow - c.t0;
+        if (t < 0 || t >= 2000) { c.t0 = 0; continue; }
+        const gx = fx.lockX0 + c.dx, gy = c.dy;
+        if (gx < 0 || gx >= COLS || gy < 0 || gy >= ROWS || !grid[gy][gx]) continue;
+        const k = t / 2000;
+        bctx.globalAlpha = 0.45 * (1 - k) * (1 - k) * FX;
+        bctx.fillStyle = FX_LIGHT_C[fx.lockC] || "#ffffff";
+        bctx.fillRect(gx * CELL + 1, gy * CELL + 1, CELL - 3, CELL - 3);
+      }
+      bctx.globalCompositeOperation = "source-over";
+      bctx.globalAlpha = 1;
+    }
+    // hard-drop shockwave: single ellipse slot + ground smear across footprint+2 cells
+    if (FX && fx.wave.t0) {
+      const t = tNow - fx.wave.t0;
+      if (t < 0 || t >= 260) fx.wave.t0 = 0;
+      else {
+        const q = t / 260, e = 1 - Math.pow(1 - q, 3); // ease-out cubic
+        const rx = CELL * (0.5 + 3 * e), ry = rx * 0.35;
+        bctx.globalAlpha = 0.45 * (1 - q) * FX;
+        bctx.strokeStyle = "#ffffff";
+        bctx.lineWidth = 2.5 - 2 * q;
+        bctx.beginPath();
+        bctx.ellipse(fx.wave.x, fx.wave.yb, rx, ry, 0, 0, Math.PI * 2);
+        bctx.stroke();
+        if (t < 120) {
+          const q2 = t / 120;
+          bctx.globalAlpha = 0.35 * (1 - q2) * FX;
+          bctx.lineWidth = 2;
+          bctx.beginPath();
+          bctx.moveTo(fx.wave.xl - 2 * CELL, fx.wave.yb);
+          bctx.lineTo(fx.wave.xr + 2 * CELL, fx.wave.yb);
+          bctx.stroke();
+        }
+        bctx.globalAlpha = 1;
+      }
+    }
+    // tetris slam debris: closed-form ballistic motion (gravity 500 px/s^2),
+    // 2px rects, alpha 0.7->0 over 450ms; pool recycles, never grows
+    if (FX) {
+      for (const d of fx.debris) {
+        if (!d.t0) continue;
+        const t = tNow - d.t0;
+        if (t < 0 || t > 450) { d.t0 = 0; continue; }
+        const ts = t / 1000, q = t / 450;
+        bctx.globalAlpha = 0.7 * (1 - q) * FX;
+        bctx.fillStyle = d.c;
+        bctx.fillRect(d.x + d.vx * ts - 1, d.y + d.vy * ts + 250 * ts * ts - 1, 2, 2);
+      }
+      bctx.globalAlpha = 1;
+    }
+    // landing dust: two short stroke arcs expanding 1 CELL outward from the impact
+    // row's piece edges over 130ms, alpha 0.25 -> 0 (fires even when the rows clear)
+    if (FX && fx.dust) {
+      const t = performance.now() - fx.dust.t0;
+      if (t < 0 || t >= 130) fx.dust = null;
+      else {
+        const q = t / 130, r = CELL * (0.25 + 0.75 * q);
+        bctx.globalAlpha = 0.25 * (1 - q) * FX;
+        bctx.strokeStyle = "#ffffff";
+        bctx.lineWidth = 2;
+        bctx.beginPath();
+        bctx.arc(fx.dust.xl, fx.dust.yb, r, Math.PI / 2, Math.PI * 1.5);
+        bctx.stroke();
+        bctx.beginPath();
+        bctx.arc(fx.dust.xr, fx.dust.yb, r, -Math.PI / 2, Math.PI / 2);
+        bctx.stroke();
+        bctx.globalAlpha = 1;
+      }
+    }
+    if (cur && !gameOver && !anim) {
+      if (FX && pendingLock) {
+        // hard-drop trail: faint silhouettes of the glide's start / mid-glide poses
+        for (let i = 0; i < 2; i++) {
+          const tr = fx.trail[i];
+          if (!tr.t0 || !tr.m) continue;
+          const tt = performance.now() - tr.t0;
+          if (tt < 0 || tt > GLIDE_MS) continue;
+          tr.m.forEach((r, y) => r.forEach((v, x) => {
+            if (v && tr.y + y >= 0) cell(bctx, (tr.x + x) * CELL, (tr.y + y) * CELL, cur.c, CELL, TRAIL_A[i] * FX);
+          }));
+        }
+      }
+      // in AUTO the shadow shows where the piece will actually stand after resolve
+      const gb = (autoMode && !manualRot) ? curBest() : null;
+      if (gb) {
+        gb.m.forEach((r, y) => r.forEach((v, x) => {
+          if (v && gb.y + y >= 0) cell(bctx, (gb.x + x) * CELL, (gb.y + y) * CELL, cur.c, CELL, 0.22);
+        }));
+        // rows the committed placement would clear: preview of the real outcome
+        if (gb.clears && gb.clears.length) {
+          bctx.fillStyle = "rgba(94,234,212,.13)";
+          gb.clears.forEach(y => bctx.fillRect(0, y * CELL, COLS * CELL, CELL - 1));
+        }
+      } else {
+        const gy = ghostY();
+        cur.m.forEach((r, y) => r.forEach((v, x) => {
+          if (v && gy + y >= 0) cell(bctx, (cur.x + x) * CELL, (gy + y) * CELL, cur.c, CELL, 0.22);
+        }));
+      }
+      let px = cur.x, py = cur.y, mOld = null, fade = 1;
+      if (tween) {
+        const p = Math.min(1, (performance.now() - tween.t0) / GLIDE_MS);
+        if (p >= 1) tween = null;
+        else {
+          fade = p; mOld = tween.m0;
+          px = tween.x0 + (cur.x - tween.x0) * p; py = tween.y0 + (cur.y - tween.y0) * p;
+          if (FX && pendingLock && p >= 0.45 && !fx.trail[1].t0) {
+            // hard-drop trail slot 1: recorded once at mid-glide from the lerp position
+            fx.trail[1].x = px; fx.trail[1].y = py;
+            fx.trail[1].t0 = performance.now(); fx.trail[1].m = cur.m;
+          }
+        }
+      }
+      if (mOld) mOld.forEach((r, y) => r.forEach((v, x) => {
+        if (v && py + y >= 0) cell(bctx, (px + x) * CELL, (py + y) * CELL, cur.c, CELL, 1 - fade);
+      }));
+      // board spawn pop (alpha 0.55->1, scale 1.06->1 over 120ms) + rotate micro-pop
+      // (scale 1.05->1 over 70ms): one save/transform/restore around the piece cells
+      let popA = fade, popS = 1, popWrapped = false;
+      if (FX && !tween && !pendingLock && !anim) {
+        const nnow = performance.now();
+        const ts = nnow - fx.spawnFxAt;
+        if (ts >= 0 && ts < 120) { popA = fade * (0.55 + 0.45 * (ts / 120)); popS = 1.06 - 0.06 * (ts / 120); }
+        const tr = nnow - fx.rotFxAt;
+        if (tr >= 0 && tr < 70) popS *= 1.05 - 0.05 * (tr / 70);
+        if (popS !== 1) {
+          const cxp = (px + cur.m[0].length / 2) * CELL, cyp = (py + cur.m.length / 2) * CELL;
+          bctx.save();
+          bctx.translate(cxp, cyp); bctx.scale(popS, popS); bctx.translate(-cxp, -cyp);
+          popWrapped = true;
+        }
+      }
+      cur.m.forEach((r, y) => r.forEach((v, x) => {
+        if (v && py + y >= 0) cell(bctx, (px + x) * CELL, (py + y) * CELL, cur.c, CELL, popA);
+      }));
+      if (popWrapped) bctx.restore();
+    }
+    if (anim) {
+      anim.parts.forEach(pt => {
+        bctx.globalAlpha = Math.max(0, pt.life);
+        bctx.fillStyle = pt.c;
+        const s = 2 + anim.n;
+        bctx.fillRect(pt.x - s / 2, pt.y - s / 2, s, s);
+        bctx.globalAlpha = 1;
+      });
+      if (FX) {
+        // clear-flash decay: per-row one-shot (ramp 0-30ms, then fade over the rest
+        // of anim.dur). Replaces the old full-board ~2.9Hz sine pulse - a single
+        // cycle that never repeats, so it is photosensitivity-safe by construction.
+        const t = anim.t;
+        const peak = [0, 0.25, 0.32, 0.40, 0.50][Math.min(4, anim.n)] * FX;
+        const a = t < 30 ? peak * (t / 30) : peak * (1 - (t - 30) / (anim.dur - 30));
+        if (a > 0) {
+          bctx.globalAlpha = a;
+          bctx.fillStyle = "#ffffff";
+          anim.rows.forEach(y => bctx.fillRect(0, y * CELL, COLS * CELL, CELL - 1));
+          bctx.globalAlpha = 1;
+        }
+      }
+    }
+    if (shook) bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0); // shake/punch wrap board drawing only
+    if (FX && fxOverlayCv) { // CRT cabinet overlay: scanlines + vignette, one drawImage per frame
+      bctx.drawImage(fxOverlayCv, 0, 0, COLS * CELL, ROWS * CELL);
+      fx.dbg.cabinet++;
+    }
+    if (FX) {
+      // score popups: ring of 4 preallocated structs, rise 22px over 650ms, alpha 0.9->0 easeOut
+      bctx.font = "bold 14px 'Segoe UI', system-ui, sans-serif";
+      bctx.textAlign = "center";
+      for (const pp of fx.popups) {
+        if (!pp.text) continue;
+        const t = performance.now() - pp.t0;
+        if (t > 650) { pp.text = ""; continue; }
+        if (t < 0) continue;
+        const q = t / 650, ease = 1 - (1 - q) * (1 - q);
+        const pyy = pp.y - 22 * ease;
+        if (fx.comboN >= 4) { // chromatic double-draw at the combo tier threshold
+          bctx.globalAlpha = 0.25 * FX;
+          bctx.fillStyle = "#5eead4";
+          bctx.fillText(pp.text, pp.x - 1, pyy);
+          bctx.fillStyle = "#fb7185";
+          bctx.fillText(pp.text, pp.x + 1, pyy);
+        }
+        bctx.globalAlpha = 0.9 * (1 - ease) * FX;
+        bctx.fillStyle = "#ffffff";
+        bctx.fillText(pp.text, pp.x, pyy);
+      }
+      bctx.globalAlpha = 1;
+      // combo pop: board top-left corner (never over the center drop columns), 450ms life
+      if (fx.comboN >= 2 && fx.comboFxAt) {
+        const t = performance.now() - fx.comboFxAt;
+        if (t >= 0 && t < 450) {
+          let a = 0.7 * FX, s = 1;
+          if (t < 80) s = 0.8 + 0.2 * (t / 80); // pop-in
+          if (t > 250) a *= 1 - (t - 250) / 200; // fade over the last 200ms
+          bctx.save();
+          bctx.translate(4, 16); bctx.scale(s, s);
+          bctx.globalAlpha = a;
+          bctx.fillStyle = fx.comboN >= 5 ? "#5eead4" : "#ffffff";
+          bctx.font = "bold 12px 'Segoe UI', system-ui, sans-serif";
+          bctx.textAlign = "left";
+          bctx.fillText("COMBO x" + fx.comboN, 0, 0);
+          bctx.restore();
+          bctx.globalAlpha = 1;
+        }
+      }
+      // combo crescendo ring around the chip: one preallocated slot, one shot per
+      // tier-up (300ms, radius 10->60px) - a single ring can never stack per tick
+      if (fx.comboRingAt) {
+        const t = performance.now() - fx.comboRingAt;
+        if (t < 0 || t >= 300) fx.comboRingAt = 0;
+        else {
+          const q = t / 300;
+          bctx.globalAlpha = 0.5 * (1 - q) * FX;
+          bctx.strokeStyle = "#5eead4";
+          bctx.lineWidth = 2;
+          bctx.beginPath();
+          bctx.arc(30, 14, 10 + 50 * q, 0, Math.PI * 2);
+          bctx.stroke();
+          bctx.globalAlpha = 1;
+        }
+      }
+      // comboN>=6: expanding hex ring behind the board center (350ms, 0.3->0)
+      if (fx.comboHexAt) {
+        const t = performance.now() - fx.comboHexAt;
+        if (t < 0 || t >= 350) fx.comboHexAt = 0;
+        else {
+          const q = t / 350, r = COLS * CELL * (0.3 + 0.6 * q);
+          const cxh = COLS * CELL / 2, cyh = ROWS * CELL / 2;
+          bctx.globalAlpha = 0.3 * (1 - q) * FX;
+          bctx.strokeStyle = "#c084fc";
+          bctx.lineWidth = 2;
+          bctx.beginPath();
+          for (let i = 0; i <= 6; i++) {
+            const a = i * Math.PI / 3;
+            const hx = cxh + r * Math.cos(a), hy = cyh + r * Math.sin(a);
+            if (i === 0) bctx.moveTo(hx, hy); else bctx.lineTo(hx, hy);
+          }
+          bctx.stroke();
+          bctx.globalAlpha = 1;
+        }
+      }
+      // level banner: centered, fade-in 120 / hold 400 / fade-out 300 (820ms), scale 1.0->1.04
+      if (fx.levelFxAt) {
+        const t = performance.now() - fx.levelFxAt;
+        if (t >= 0 && t < 820) {
+          let a;
+          if (t < 120) a = 0.85 * (t / 120);
+          else if (t < 520) a = 0.85;
+          else a = 0.85 * (1 - (t - 520) / 300);
+          bctx.save();
+          bctx.translate(COLS * CELL / 2, ROWS * CELL / 2);
+          const s = 1 + 0.04 * (t / 820);
+          bctx.scale(s, s);
+          bctx.globalAlpha = a * FX;
+          bctx.fillStyle = "#ffffff";
+          bctx.font = "bold 22px 'Segoe UI', system-ui, sans-serif";
+          bctx.textAlign = "center";
+          bctx.fillText("LEVEL " + fx.levelNum, 0, 0);
+          bctx.restore();
+          bctx.globalAlpha = 1;
+        }
+      }
+      // perfect-clear banner: same envelope as the level banner, upper third
+      if (fx.pcBannerAt) {
+        const t = performance.now() - fx.pcBannerAt;
+        if (t >= 0 && t < 900) {
+          let a;
+          if (t < 120) a = 0.9 * (t / 120);
+          else if (t < 600) a = 0.9;
+          else a = 0.9 * (1 - (t - 600) / 300);
+          bctx.save();
+          bctx.translate(COLS * CELL / 2, ROWS * CELL * 0.38);
+          bctx.globalAlpha = a * FX;
+          bctx.fillStyle = "#facc15";
+          bctx.font = "bold 20px 'Segoe UI', system-ui, sans-serif";
+          bctx.textAlign = "center";
+          bctx.fillText("PERFECT CLEAR", 0, 0);
+          bctx.restore();
+          bctx.globalAlpha = 1;
+        }
+      }
+      // danger breathing vignette: the ONE repeating cue (0.63Hz sine, alpha<=0.10,
+      // photosensitivity-safe), 4 solid rects, 400ms fade across the threshold
+      {
+        const dt = fx.dangerLastT ? Math.min(tNow - fx.dangerLastT, 250) : 16;
+        fx.dangerLastT = tNow;
+        const tgt = fx.dangerOn ? 1 : 0;
+        fx.dangerLevel += (tgt - fx.dangerLevel) * Math.min(1, dt / 400);
+        if (fx.dangerLevel > 0.004) {
+          const a = 0.10 * FX * fx.dangerLevel * (0.5 + 0.5 * Math.sin(tNow * 2 * Math.PI / 1600));
+          const W = COLS * CELL, H = ROWS * CELL;
+          bctx.fillStyle = "#ef4444";
+          bctx.globalAlpha = a;
+          bctx.fillRect(0, 0, W, 6);
+          bctx.fillRect(0, H - 8, W, 8);
+          bctx.fillRect(0, 0, 5, H);
+          bctx.fillRect(W - 5, 0, 5, H);
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (bootLineA > 0) { // CRT power-on: 2px white midline, alpha 0.8->0 over 120ms
+        bctx.globalAlpha = bootLineA * FX;
+        bctx.fillStyle = "#ffffff";
+        bctx.fillRect(0, ROWS * CELL / 2 - 1, COLS * CELL, 2);
+        bctx.globalAlpha = 1;
+      }
+      if (overDotA > 0) { // CRT collapse: fading 4px center dot over 400ms
+        bctx.globalAlpha = overDotA * FX;
+        bctx.fillStyle = "#ffffff";
+        bctx.fillRect(COLS * CELL / 2 - 2, ROWS * CELL / 2 - 2, 4, 4);
+        bctx.globalAlpha = 1;
+      }
+    }
+    hctx.setTransform(miniDpr, 0, 0, miniDpr, 0, 0);
+    drawMini(hctx, holdCv, holdType, 34, 34);
+    nctx.setTransform(miniDpr, 0, 0, miniDpr, 0, 0);
+    const NW = nextCv.width / miniDpr, NH = nextCv.height / miniDpr;
+    nctx.clearRect(0, 0, NW, NH);
+    if (FX && queue.length) {
+      // NEXT layer b: single 0.12-alpha hue rect behind slot 0 - the piece hue
+      // announces the type before the shape resolves; changes only at spawn.
+      nctx.globalAlpha = 0.12;
+      nctx.fillStyle = SHAPES[queue[0]].c;
+      nctx.fillRect(0, 0, NW / 3, NH);
+      nctx.globalAlpha = 1;
+      // optional 1px divider ticks between slots (static, peripheral-safe)
+      nctx.fillStyle = "rgba(255,255,255,.06)";
+      nctx.fillRect(NW / 3 - 0.5, 4, 1, NH - 8);
+      nctx.fillRect(2 * NW / 3 - 0.5, 4, 1, NH - 8);
+    }
+    // NEXT layer c: ONE brief scale+alpha-in of slot 0 only per spawn (160ms
+    // ease-out-cubic). Scale, not translate - a slide toward the pills would read
+    // as motion at the wrong target. No ambient glow/pulse: must not distract.
+    let slot0s = 1, slot0a = 1;
+    if (FX && fx.nextFxAt) {
+      const t = performance.now() - fx.nextFxAt;
+      if (t >= 0 && t < 160) {
+        const e = 1 - Math.pow(1 - t / 160, 3);
+        slot0s = 0.82 + 0.18 * e;
+        slot0a = 0.35 + 0.65 * e;
+      }
+    }
+    queue.slice(0, 3).forEach((t, i) => {
+      const s = SHAPES[t], m = s.m;
+      // NEXT layer a: static depth hierarchy - slot 0 reads instantly (10px,
+      // full alpha), slots 1-2 fade back (7px/.60, 6px/.38). FX=0 keeps today's
+      // uniform 8px previews.
+      const size = FX ? [10, 7, 6][i] : 8;
+      const alpha = FX ? [1, 0.60, 0.38][i] : 1;
+      const w = m[0].length * size;
+      const rows = m.filter(r => r.some(v => v)).length;
+      const ox = i * (NW / 3) + (NW / 3 - w) / 2;
+      const oy = (NH - rows * size) / 2;
+      const wrapped = i === 0 && slot0s !== 1;
+      if (wrapped) { nctx.save(); nctx.translate(NW / 6, NH / 2); nctx.scale(slot0s, slot0s); nctx.translate(-NW / 6, -NH / 2); }
+      let row = 0;
+      m.forEach(r => {
+        if (r.some(v => v)) { r.forEach((v, x) => { if (v) cell(nctx, ox + x * size, oy + row * size, s.c, size, alpha * (i === 0 ? slot0a : 1)); }); row++; }
+      });
+      if (wrapped) nctx.restore();
+    });
+  }
+  function ghostY() {
+    let dy = 0;
+    while (!collide(cur, 0, dy + 1)) dy++;
+    return cur.y + dy;
+  }
+  function loop(t) {
+    if (!running) { raf = 0; return; } // drop the rAF chain once the game ends instead of spinning forever
+    raf = requestAnimationFrame(loop);
+    if (paused || gameOver) { lastTime = t; return; }
+    const dt = t - lastTime;
+    lastTime = t;
+    if (pendingLock) {
+      // let the glide-into-slot tween play out, then commit
+      if (performance.now() - pendingLock.t0 >= GLIDE_MS) { fxTrailClear(); pendingLock = null; doLock(); }
+      draw();
+      return;
+    }
+    if (anim) {
+      anim.t += dt;
+      // scale the fixed per-frame particle steps by real dt so 120 Hz fades match the dt-based row clear
+      const k = Math.min(dt / 16.667, 3);
+      anim.parts.forEach(pt => { pt.x += pt.vx * k; pt.y += pt.vy * k; pt.vy += .12 * k; pt.life -= .02 * k; });
+      if (anim.t >= anim.dur) finishClear();
+      draw();
+      return;
+    }
+    if (cur) {
+      dropTimer += dt;
+      if (dropTimer > dropInterval) {
+        dropTimer = 0;
+        // rest height now depends on where the piece is: keep the cache fresh
+        if (!collide(cur, 0, 1)) { cur.y++; bestDirty = true; }
+        else lock();
+      }
+    }
+    draw();
+  }
+  function start() {
+    grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
+    bag = []; queue = [];
+    for (let i = 0; i < 3; i++) queue.push(takeFromBag());
+    score = 0; lines = 0; level = 1; dropInterval = 800; dropTimer = 0;
+    holdType = null; canHold = true; anim = null; pendingLock = null;
+    gameOver = false; paused = false;
+    comboStreak = 0; b2bStreak = 0; tspinCount = 0; pcCount = 0; rotFlag = false;
+    fxReset(); // presentation-only hygiene: every fx struct starts empty on a new game
+    if (FX) { // CRT power-on bookend + ambient hue anchored to level 1
+      fx.bootAt = performance.now();
+      fx.hueFrom = fx.hueTo = fx.curHue = (level * 137) % 360;
+      fx.dangerLastT = performance.now();
+      fx.dbg.boot++;
+    }
+    spawn();
+    updateHud();
+    overlay.classList.add("hidden");
+    running = true;
+    lastTime = performance.now();
+    if (!raf) raf = requestAnimationFrame(loop);
+  }
+  // CRT collapse bookend needs frames after the main loop stops (running=false
+  // drops the rAF chain), so a tiny self-expiring pump drives draw() for ~450ms.
+  // Flag-based stop (fx.overAt=0 via fxReset on start): no cancel handle needed.
+  let overFxRaf = 0;
+  function fxOverPump() {
+    overFxRaf = 0;
+    if (!FX || !fx.overAt) return;
+    draw();
+    if (performance.now() - fx.overAt < 450) overFxRaf = requestAnimationFrame(fxOverPump);
+  }
+  function endGame() {
+    gameOver = true; running = false;
+    if (FX) {
+      fx.overAt = performance.now();
+      fx.dbg.collapse++;
+      if (!overFxRaf) overFxRaf = requestAnimationFrame(fxOverPump);
+    }
+    ovTitle.textContent = "GAME OVER";
+    ovBtn.textContent = "Play again";
+    overlay.classList.remove("hidden");
+  }
+  function togglePause() {
+    if (!running || gameOver) return;
+    paused = !paused;
+    if (paused) {
+      ovTitle.textContent = "PAUSED";
+      ovBtn.textContent = "Resume";
+      overlay.classList.remove("hidden");
+    } else overlay.classList.add("hidden");
+  }
+  function toggleAuto() {
+    autoMode = !autoMode;
+    autoBtn.classList.toggle("on", autoMode);
+    document.body.classList.toggle("auto", autoMode);
+    bestDirty = true;
+  }
+  function toggleSlide() {
+    slideMode = !slideMode;
+    if (slideMode && !autoMode) toggleAuto(); // coherent assist stack: SLIDE never runs without AUTO
+    slideBtn.classList.toggle("on", slideMode);
+    bestDirty = true;
+  }
+  function doHold() {
+    if (!canHold || !running || paused || gameOver || pendingLock) return; // swapping mid-glide would stamp the swapped-in piece into the spawn rows
+    canHold = false;
+    const t = cur.type;
+    manualRot = false;
+    rotFlag = false; // a swapped-in piece opens no T-spin window
+    if (holdType) {
+      const h = holdType;
+      holdType = t;
+      cur = makePiece(h);
+      if (collide(cur)) { endGame(); return; }
+      bestDirty = true;
+    } else {
+      holdType = t;
+      spawn();
+      canHold = false; // spawn() resets canHold; keep one hold per piece even when holding into an empty slot
+    }
+  }
+  function softDrop() {
+    if (!cur || pendingLock) return;
+    if (!collide(cur, 0, 1)) {
+      cur.y++; dropTimer = 0; rotFlag = false; // a soft drop closes the T-spin window
+      // Drop points: 1 pt per cell, FLAT (no level multiplier). Manual play only -
+      // depth stays manual, the AUTO assist never pays drop points.
+      if (!autoMode) { score += 1; updateHud(); }
+    }
+    else lock();
+  }
+  function hardDrop() {
+    if (!cur || anim) return;
+    if (FX) fx.waveOn = true; // pending hard-drop shockwave; doLock consumes it at commit
+    // Drop points: 2 pts per cell fallen, FLAT (no level multiplier), manual play
+    // only. Distance is the gravity landing of the committed matrix - the same
+    // landing lock() performs; nothing else about the placement is re-derived.
+    if (!autoMode) {
+      let dist = 0;
+      while (!collide(cur, 0, dist + 1)) dist++;
+      if (dist > 0) { score += 2 * dist; updateHud(); }
+    }
+    if (pendingLock) { fxTrailClear(); pendingLock = null; doLock(); return; }
+    lock();
+  }
+  function move(dx) {
+    if (!cur || anim || pendingLock) return;
+    if (!collide(cur, dx)) { cur.x += dx; bestDirty = true; rotFlag = false; } // a lateral move closes the T-spin window
+  }
+
+  ovBtn.addEventListener("click", () => {
+    if (paused && !gameOver) togglePause();
+    else start();
+  });
+  autoBtn.addEventListener("click", toggleAuto);
+  slideBtn.addEventListener("click", toggleSlide);
+
+  document.addEventListener("keydown", e => {
+    if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"," "].includes(e.key)) e.preventDefault();
+    if (e.repeat && ["KeyR","KeyP","KeyA","KeyV"].includes(e.code)) return; // OS auto-repeat must not spam restart/pause/auto/toggles
+    if (e.code === "KeyR") { start(); return; }
+    if (e.code === "KeyP") { togglePause(); return; }
+    if (e.code === "KeyA") { toggleAuto(); return; }
+    if (e.code === "KeyV") { toggleSlide(); return; }
+    if (!running || paused || gameOver || anim || (e.repeat && ["Space","ArrowUp","KeyZ","KeyX","KeyC"].includes(e.code))) return;
+    switch (e.code) {
+      case "ArrowLeft": move(-1); break;
+      case "ArrowRight": move(1); break;
+      case "ArrowDown": softDrop(); break;
+      case "ArrowUp": case "KeyX": tryRotate(1); break;
+      case "KeyZ": tryRotate(-1); break;
+      case "Space": hardDrop(); break;
+      case "KeyC": doHold(); break;
+    }
+    draw();
+  });
+
+  document.querySelectorAll(".touch button").forEach(btn => {
+    const k = btn.dataset.k;
+    btn.addEventListener("pointerdown", e => {
+      e.preventDefault();
+      if (!running || paused || gameOver || anim) return;
+      if (k === "ArrowLeft") move(-1);
+      else if (k === "ArrowRight") move(1);
+      else if (k === "softdrop") softDrop();
+      else if (k === "rotate") tryRotate(1);
+      else if (k === "drop") hardDrop();
+      draw();
+    });
+  });
+
+  // ---- board touch gestures: drag left/right moves the piece, pull down soft-drops,
+  // a tap rotates (same action as KeyX). move()/softDrop()/tryRotate() already bail on
+  // pendingLock/anim internally; no parallel guard state is kept here.
+  const gs = { id: null, lastX: 0, lastY: 0, anchorX: 0, anchorY: 0, t0: 0, travel: 0 };
+  function gsGuard() { return !running || paused || gameOver || anim; }
+  function gsCell() {
+    const r = boardCv.getBoundingClientRect && boardCv.getBoundingClientRect();
+    const w = (r && r.width) || boardCv.clientWidth || 0;
+    return (w / COLS) || 1;
+  }
+  function gsFind(list) {
+    for (let i = 0; i < list.length; i++) if (list[i].identifier === gs.id) return list[i];
+    return null;
+  }
+  boardCv.addEventListener("touchstart", e => {
+    if (gs.id !== null || !e.touches || !e.touches.length) return; // track only the first finger
+    const t = e.touches[0];
+    gs.id = t.identifier;
+    gs.lastX = gs.anchorX = t.clientX; gs.lastY = gs.anchorY = t.clientY;
+    gs.t0 = performance.now(); gs.travel = 0;
+  });
+  boardCv.addEventListener("touchmove", e => {
+    if (e.preventDefault) e.preventDefault();
+    const t = gsFind(e.changedTouches || []);
+    if (!t) return; // extra pointers are ignored
+    gs.travel += Math.abs(t.clientX - gs.lastX) + Math.abs(t.clientY - gs.lastY);
+    gs.lastX = t.clientX; gs.lastY = t.clientY;
+    if (gsGuard()) { gs.anchorX = t.clientX; gs.anchorY = t.clientY; return; }
+    const cell = gsCell();
+    const stepsX = Math.trunc((t.clientX - gs.anchorX) / cell);
+    if (stepsX !== 0) { gs.anchorX += stepsX * cell; move(stepsX); } // re-anchor so long drags step continuously
+    const stepsY = Math.trunc((t.clientY - gs.anchorY) / cell);
+    if (stepsY > 0) { gs.anchorY += stepsY * cell; for (let i = 0; i < stepsY; i++) softDrop(); } // upward travel ignored
+    draw();
+  });
+  boardCv.addEventListener("touchend", e => {
+    const t = gsFind(e.changedTouches || []);
+    if (!t) return;
+    gs.id = null;
+    if (gsGuard()) return;
+    if (gs.travel < 10 && performance.now() - gs.t0 < 400) { tryRotate(1); draw(); }
+  });
+  boardCv.addEventListener("touchcancel", () => { gs.id = null; });
+
+  grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
+  cur = null; bag = []; queue = [];
+  fit();
+  draw();
+  window.__tetris = { get state() { return { grid, cur, autoMode, slideMode, score, lines, level, anim, running, gameOver }; }, start, move, hardDrop, toggleAuto, toggleSlide, best: () => curBest(),
+    force: (t) => { cur = makePiece(t); manualRot = false; rotFlag = false; tween = null; pendingLock = null; bestDirty = true; },
+    // test-only: jump the level without clearing 10 lines (drop-points and
+    // level-multiplier scenarios); mirrors the level-up path's dropInterval math
+    setLevel: (n) => { level = Math.max(1, Math.floor(n) || 1); dropInterval = Math.max(80, 800 - (level - 1) * 70); updateHud(); },
+    // scoring-depth counters for assertions: combo = current combo count
+    // (consecutive clearing locks - 1), b2b = current difficult-clear streak,
+    // tspin/pc = lifetime scored T-spins / Perfect Clears (manual play only)
+    scoreDbg: () => ({ combo: Math.max(0, comboStreak - 1), b2b: b2bStreak, tspin: tspinCount, pc: pcCount }),
+    // presentation-only test hooks: fxSet/setFx scale the effect amplitude scalar
+    // (1 = full, 0 = none). They never touch logic state - the suite uses them to
+    // prove the juice layer cannot change grid/score/lines.
+    fxSet: fxSetFx, setFx: fxSetFx,
+    // round-2: snapshot of fx firing counters (zeroed by fxReset on start, incremented
+    // only inside FX-gated hooks) so the suite can prove hooks fire and gating works
+    fxDbg };
+})();
+</script>
+</body>
+</html>
