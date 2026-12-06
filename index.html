@@ -2450,6 +2450,24 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     const w = (r && r.width) || boardCv.clientWidth || 0;
     return (w / COLS) || 1;
   }
+  // OWNER BUG REPORT 2026-12-06 (phone: «когда бомбу выбираешь должно быть
+  // возможно просто тапнуть где ее использовать»): in target mode the finger
+  // must be able to AIM. Maps a client point to the board cell using the SAME
+  // cell-size math gsCell() uses (rect width/height over COLS/ROWS); taps
+  // outside the board clamp to the nearest edge cell.
+  function gsPointCell(t) {
+    const r = boardCv.getBoundingClientRect && boardCv.getBoundingClientRect();
+    const w = (r && r.width) || boardCv.clientWidth || 0;
+    const h = (r && r.height) || boardCv.clientHeight || 0;
+    const cw = (w / COLS) || 1;
+    const ch = (h / ROWS) || 1;
+    const left = r ? r.left : 0;
+    const top = r ? r.top : 0;
+    return {
+      x: Math.min(Math.max(0, Math.floor((t.clientX - left) / cw)), COLS - 1),
+      y: Math.min(Math.max(0, Math.floor((t.clientY - top) / ch)), ROWS - 1),
+    };
+  }
   function gsFind(list) {
     for (let i = 0; i < list.length; i++) if (list[i].identifier === gs.id) return list[i];
     return null;
@@ -2460,6 +2478,15 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     gs.id = t.identifier;
     gs.lastX = gs.anchorX = t.clientX; gs.lastY = gs.anchorY = t.clientY;
     gs.t0 = performance.now(); gs.travel = 0;
+    // PRESS PREVIEW (owner bug report 2026-12-06): while the cursor is up, the
+    // telegraph jumps to the pressed cell WITHOUT committing - the player sees
+    // exactly where the finger landed before lifting it. setItemCursor clamps;
+    // a later tap fires at this same cell (touchend below).
+    if (itemTarget && running && !paused && !gameOver) {
+      const pc = gsPointCell(t);
+      setItemCursor(pc.x, pc.y);
+      draw();
+    }
   });
   boardCv.addEventListener("touchmove", e => {
     if (e.preventDefault) e.preventDefault();
@@ -2467,6 +2494,24 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (!t) return; // extra pointers are ignored
     gs.travel += Math.abs(t.clientX - gs.lastX) + Math.abs(t.clientY - gs.lastY);
     gs.lastX = t.clientX; gs.lastY = t.clientY;
+    // DRAG = STEER (owner bug report 2026-12-06): while the cursor is up a drag
+    // moves the item cursor cell-by-cell like the piece drag does (re-anchor per
+    // cell; horizontal moves x, vertical moves y - the cutter's row needs both).
+    // The telegraph (itemPreviewCells draw) follows the cursor live, so
+    // preview == outcome stays true by construction. Target-mode drags NEVER
+    // move the falling piece. A drag with travel >= 10px is not a tap: the
+    // touchend release below only steers/draws, it never fires.
+    if (itemTarget) {
+      if (running && !paused && !gameOver) {
+        const tcell = gsCell();
+        const tstepsX = Math.trunc((t.clientX - gs.anchorX) / tcell);
+        if (tstepsX !== 0) { gs.anchorX += tstepsX * tcell; moveItemCursor(tstepsX, 0); }
+        const tstepsY = Math.trunc((t.clientY - gs.anchorY) / tcell);
+        if (tstepsY !== 0) { gs.anchorY += tstepsY * tcell; moveItemCursor(0, tstepsY); }
+        draw();
+      }
+      return;
+    }
     if (gsGuard()) { gs.anchorX = t.clientX; gs.anchorY = t.clientY; return; }
     const cell = gsCell();
     const stepsX = Math.trunc((t.clientX - gs.anchorX) / cell);
@@ -2480,9 +2525,25 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (!t) return;
     gs.id = null;
     if (itemTarget) {
-      // tap on the board area confirms the target (settled confirm path);
-      // a drag in target mode does nothing (the cursor steers with keys)
-      if (gs.travel < 10 && performance.now() - gs.t0 < 400) { confirmItemTarget(); draw(); }
+      // TAP = AIM AND FIRE (owner bug report 2026-12-06, verbatim: «когда бомбу
+      // выбираешь должно быть возможно просто тапнуть где ее использовать»):
+      // a tap (<10px travel, <400ms - the existing tap test) aims the cursor at
+      // the TAPPED cell (same client->cell math as gsPointCell) and confirms the
+      // item THERE - one tap, one use, where the player tapped. For the cutter
+      // the tapped cell's ROW is the cut row; for the bomb the tapped cell is
+      // the blast center. The touchstart press preview already showed the
+      // telegraph at this cell, and the drag path above keeps the telegraph on
+      // the cursor live, so preview == outcome. A DRAG release (travel >= 10px)
+      // only refreshes the telegraph - it never fires. Cancel stays the settled
+      // paths: rail re-tap, KeyZ/Esc (unchanged; no new cancel gestures).
+      if (gs.travel < 10 && performance.now() - gs.t0 < 400) {
+        const tc = gsPointCell(t);
+        setItemCursor(tc.x, tc.y); // aim at the tapped cell, THEN fire there
+        confirmItemTarget();
+        draw();
+      } else {
+        draw(); // drag-steer release: refresh the telegraph at the steered cursor
+      }
       return;
     }
     if (gsGuard()) return;
