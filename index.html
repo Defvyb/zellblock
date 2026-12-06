@@ -93,6 +93,26 @@
   .sheet-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .sheet-row span { color: var(--text); font-size: 12px; letter-spacing: 1px; font-weight: 700; }
   .sheet-hint { color: var(--dim); font-size: 10px; letter-spacing: .5px; }
+  /* ---- HELP SHEET + "?" PILL (owner request 2026-12-06). Same fixed-panel
+  pattern as the item sheet: the sheet is position:fixed (via .sheet) and the
+  PANEL scrolls internally (.help-body overflow-y:auto) - the body keeps
+  overflow:hidden, so the zero-scroll invariant holds. The header pill is
+  icon-sized so the <=430px header still fits. */
+  .help-pill { flex: none; padding: 8px 0; width: 36px; text-align: center; font-size: 13px; }
+  .help-sheet { z-index: 45; }
+  .help-body {
+    overflow-y: auto; max-height: 52vh; -webkit-overflow-scrolling: touch;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .help-body h3 { color: var(--accent); font-size: 11px; letter-spacing: 1px; font-weight: 700; margin: 7px 0 0; }
+  .help-body p { color: var(--text); font-size: 12px; line-height: 1.45; margin: 2px 0 0; }
+  .help-langs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .help-langs button {
+    background: var(--panel); color: var(--dim); border: 1px solid var(--line);
+    border-radius: 8px; padding: 5px 9px; font-size: 11px; font-weight: 700;
+    letter-spacing: .5px; cursor: pointer; touch-action: manipulation;
+  }
+  .help-langs button.on { background: var(--accent); color: #06281f; border-color: var(--accent); }
   /* ---- ITEMS V2 (owner phone playtest, 2026-12-06): header wallet chip,
   persistence warning lines, floating item rail. The chip is an inline addition
   next to ASSIST that shrinks to icon size at <=430px (NEXT is already hidden
@@ -122,14 +142,17 @@
 <body>
 <header>
   <canvas id="holdCv" width="34" height="34" title="Hold (C)"></canvas>
-  <div class="stat"><span class="lbl">SCORE</span><span class="val" id="score">0</span></div>
-  <div class="stat"><span class="lbl">LVL</span><span class="val" id="level">1</span></div>
+  <div class="stat"><span class="lbl" id="lblScore">SCORE</span><span class="val" id="score">0</span></div>
+  <div class="stat"><span class="lbl" id="lblLevel">LVL</span><span class="val" id="level">1</span></div>
   <canvas id="next" width="150" height="34"></canvas>
   <button id="assistBtn" class="pill" title="Assist stack: AUTO placement + SLIDE tuck-ins. A = AUTO alone, V = SLIDE alone">ASSIST</button>
   <!-- items v2: always-visible wallet chip (owner bug report 2026-12-06). A plain
   read-out next to ASSIST - the score-pill sheet path is unchanged. Icon-sized at
   <=430px so the header keeps fitting with zero scroll. -->
   <span id="walletChip" class="wallet-chip" title="Earned points (wallet)">◆ 0</span>
+  <!-- HELP ENTRY (owner request 2026-12-06): icon-sized "?" pill at the END of
+  the header. Opens the SAME help sheet as the overlay's Help button. -->
+  <button id="helpBtn" class="pill help-pill" title="Help: how to play">?</button>
 </header>
 <main>
   <div class="boardwrap">
@@ -140,6 +163,9 @@
       <button id="ovBtn">Play</button>
       <button id="ovSprintBtn" class="secondary">Sprint 40L</button>
       <button id="ovDailyBtn" class="secondary">Daily seed</button>
+      <!-- HELP ENTRY (owner request 2026-12-06): lives in the overlay, so it is
+      present in the pause overlay too; opens the SAME help sheet as "?" -->
+      <button id="ovHelpBtn" class="secondary">Help</button>
       <div id="ovLoadout" class="loadout">
         <span id="loWallet" class="lo-wallet">WALLET 0</span>
         <div class="lo-row">
@@ -166,11 +192,11 @@
   </div>
 </main>
 <div class="touch">
-  <button data-k="ArrowLeft" aria-label="left">&#9664;</button>
-  <button data-k="softdrop" aria-label="soft drop">&#9660;</button>
-  <button data-k="ArrowRight" aria-label="right">&#9654;</button>
-  <button data-k="rotate" aria-label="rotate">&#8635;</button>
-  <button data-k="drop" aria-label="hard drop">&#9699;</button>
+  <button id="tbLeft" data-k="ArrowLeft" aria-label="left">&#9664;</button>
+  <button id="tbSoft" data-k="softdrop" aria-label="soft drop">&#9660;</button>
+  <button id="tbRight" data-k="ArrowRight" aria-label="right">&#9654;</button>
+  <button id="tbRot" data-k="rotate" aria-label="rotate">&#8635;</button>
+  <button id="tbDrop" data-k="drop" aria-label="hard drop">&#9699;</button>
 </div>
 <div id="itemSheet" class="sheet hidden">
   <div class="sheet-head">
@@ -186,7 +212,33 @@
     <button id="sheetCutterUse" class="pill">USE</button>
   </div>
   <span id="walletWarnSheet" class="wallet-warn hidden">wallet not persisted on this device</span>
-  <div class="sheet-hint">Steer: arrows &middot; Confirm: tap board / Space / X &middot; Cancel: Z / Esc</div>
+  <div class="sheet-hint" id="sheetHint">Steer: arrows &middot; Confirm: tap board / Space / X &middot; Cancel: Z / Esc</div>
+</div>
+<!-- HELP SHEET (owner request 2026-12-06): fixed bottom panel, same pattern as
+the item sheet. The PANEL scrolls internally (.help-body); the body never does.
+Every string below is an English default that applyI18n() re-renders through t()
+at init and on every language switch. -->
+<div id="helpSheet" class="sheet help-sheet hidden">
+  <div class="sheet-head">
+    <span id="helpTitle">HOW TO PLAY</span>
+    <button id="helpClose" class="pill">CLOSE</button>
+  </div>
+  <div class="help-body">
+    <h3 id="helpModesT">Modes</h3>
+    <p id="helpModes">Normal run: play freely. ASSIST: one tap turns the smart stack on - AUTO picks the rotation and resting spot for the column you steer to, SLIDE adds tuck-ins under overhangs. The shadow always shows exactly where the piece will land. SLIDE-only: press V (the pill turns both on together).</p>
+    <h3 id="helpSprintT">Sprint 40L</h3>
+    <p id="helpSprint">Clear 40 lines as fast as possible. Your best time is kept on this device.</p>
+    <h3 id="helpDailyT">Daily seed</h3>
+    <p id="helpDaily">Everyone gets the same piece sequence today. Your board and your local best are your own.</p>
+    <h3 id="helpItemsT">Items</h3>
+    <p id="helpItems">Points you earn fill the wallet. Before a run, spend them in the loadout (bomb, cutter - each with a per-run cap). During the run, tap an item to activate it; a teal preview shows exactly what it removes. Items change the board only - they never score.</p>
+    <h3 id="helpControlsT">Controls</h3>
+    <p id="helpControls">Touch: drag left/right to move, pull down for soft drop, tap the board to rotate. Keys: Left/Right move, Up or X rotate, Z rotate back, Down soft drop, Space hard drop, C hold, P pause, R restart, A = AUTO, V = SLIDE.</p>
+    <h3 id="helpScoringT">Scoring depth</h3>
+    <p id="helpScoring">Combos, back-to-back difficult clears, T-spins and Perfect Clears pay bonuses - but only in manual play. With ASSIST on, the assist is an assist: it never farms depth bonuses for you.</p>
+    <h3 id="helpLangT">Language</h3>
+    <div id="helpLangs" class="help-langs"></div>
+  </div>
 </div>
 <script>
 function initTelegram() {
@@ -446,8 +498,242 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   const ovInfo = document.getElementById("ovInfo");
   const ovSprintBtn = document.getElementById("ovSprintBtn");
   const ovDailyBtn = document.getElementById("ovDailyBtn");
+  const ovHelpBtn = document.getElementById("ovHelpBtn");
   const boardbox = document.querySelector("main");
   let boardQ = 1;
+
+  // ---- I18N FOUNDATION (owner request 2026-12-06) -------------------------
+  // One table: { key: { ru, en, uk, de, fr, es, pt, tr, zh, ja, it } } covers
+  // EVERY user-facing DOM string. The framework supports every language:
+  // adding one later = adding one property to each row (or a new row set).
+  // ru/en/uk are human-quality; de/fr/es/pt/tr/zh/ja/it are machine-translated
+  // (starter sets - disclosed in the run report). The product title stays
+  // "Zellblock" in every language; canvas fx banners are presentation-only and
+  // stay untranslated by decision.
+  // t(key) resolution: manual override (localStorage "zellLang") -> Telegram
+  // initDataUnsafe.user.language_code (prefix match) -> navigator.language ->
+  // 'en'. A missing key in a language falls back to en; a key missing EVERYWHERE
+  // logs a loud dev console error and renders the key name - never crashes.
+  const LANGS = ["ru", "en", "uk", "de", "fr", "es", "pt", "tr", "zh", "ja", "it"];
+  const LANG_NAMES = { ru: "RU", en: "EN", uk: "UA", de: "DE", fr: "FR", es: "ES", pt: "PT", tr: "TR", zh: "中文", ja: "日本語", it: "IT" };
+  const I18N = {
+    "hud.score": { ru: "СЧЁТ", en: "SCORE", uk: "РАХУНОК", de: "PUNKTE", fr: "SCORE", es: "PUNTOS", pt: "PONTOS", tr: "PUAN", zh: "分数", ja: "スコア", it: "PUNTI" },
+    "hud.level": { ru: "УР.", en: "LVL", uk: "РІВ.", de: "STUFE", fr: "NIV.", es: "NIV.", pt: "NÍVEL", tr: "SEV.", zh: "等级", ja: "レベル", it: "LIV." },
+    "hud.hold": { ru: "Резерв (C)", en: "Hold (C)", uk: "Резерв (C)", de: "Halten (C)", fr: "Réserve (C)", es: "Reserva (C)", pt: "Reserva (C)", tr: "Yedek (C)", zh: "暂存 (C)", ja: "ホールド (C)", it: "Riserva (C)" },
+    "assist.label": { ru: "ASSIST", en: "ASSIST", uk: "ASSIST", de: "ASSIST", fr: "ASSIST", es: "ASSIST", pt: "ASSIST", tr: "ASSIST", zh: "ASSIST", ja: "ASSIST", it: "ASSIST" },
+    "assist.title": { ru: "Помощь: AUTO сам ставит фигуру + SLIDE подводит под нависания. A = только AUTO, V = только SLIDE", en: "Assist stack: AUTO placement + SLIDE tuck-ins. A = AUTO alone, V = SLIDE alone", uk: "Допомога: AUTO сам ставить фігуру + SLIDE підводить під нависання. A = лише AUTO, V = лише SLIDE", de: "Hilfe: AUTO platziert selbst + SLIDE schiebt unter Überhänge. A = nur AUTO, V = nur SLIDE", fr: "Aide : AUTO place lui-même + SLIDE glisse sous les surplombs. A = AUTO seul, V = SLIDE seul", es: "Ayuda: AUTO coloca solo + SLIDE desliza bajo salientes. A = solo AUTO, V = solo SLIDE", pt: "Ajuda: AUTO posiciona sozinho + SLIDE desliza sob saliências. A = só AUTO, V = só SLIDE", tr: "Yardım: AUTO kendi yerleştirir + SLIDE çıkıntuların altına kaydırır. A = yalnız AUTO, V = yalnız SLIDE", zh: "辅助：AUTO 自动摆放 + SLIDE 滑入悬挑下方。A = 仅 AUTO，V = 仅 SLIDE", ja: "アシスト：AUTO が自動配置、SLIDE は張り出しの下に潜り込み。A = AUTO のみ、V = SLIDE のみ", it: "Aiuto: AUTO posiziona da solo + SLIDE scivola sotto gli sporni. A = solo AUTO, V = solo SLIDE" },
+    "wallet.title": { ru: "Заработанные очки (кошелёк)", en: "Earned points (wallet)", uk: "Зароблені очки (гаманець)", de: "Verdiente Punkte (Geldbeutel)", fr: "Points gagnées (portefeuille)", es: "Puntos ganados (monedero)", pt: "Pontos ganhos (carteira)", tr: "Kazanılan puanlar (cüzdan)", zh: "赚取的分数（钱包）", ja: "獲得ポイント（ウォレット）", it: "Punti guadagnati (portafoglio)" },
+    "help.btn": { ru: "Помощь", en: "Help", uk: "Допомога", de: "Hilfe", fr: "Aide", es: "Ayuda", pt: "Ajuda", tr: "Yardım", zh: "帮助", ja: "ヘルプ", it: "Aiuto" },
+    "help.close": { ru: "ЗАКРЫТЬ", en: "CLOSE", uk: "ЗАКРИТИ", de: "SCHLIESSEN", fr: "FERMER", es: "CERRAR", pt: "FECHAR", tr: "KAPAT", zh: "关闭", ja: "とじる", it: "CHIUDI" },
+    "help.title": { ru: "КАК ИГРАТЬ", en: "HOW TO PLAY", uk: "ЯК ГРАТИ", de: "SO GEHT'S", fr: "COMMENT JOUER", es: "CÓMO JUGAR", pt: "COMO JOGAR", tr: "NASIL OYNANIR", zh: "玩法说明", ja: "遊び方", it: "COME SI GIOCA" },
+    "help.pillTitle": { ru: "Помощь: как играть", en: "Help: how to play", uk: "Допомога: як грати", de: "Hilfe: Spielregeln", fr: "Aide : comment jouer", es: "Ayuda: cómo jugar", pt: "Ajuda: como jogar", tr: "Yardım: nasıl oynanır", zh: "帮助：如何开始游戏", ja: "ヘルプ：遊び方", it: "Aiuto: come si gioca" },
+    "help.lang": { ru: "Язык", en: "Language", uk: "Мова", de: "Sprache", fr: "Langue", es: "Idioma", pt: "Idioma", tr: "Dil", zh: "语言", ja: "言語", it: "Lingua" },
+    "help.modesT": { ru: "Режимы", en: "Modes", uk: "Режими", de: "Modi", fr: "Modes", es: "Modos", pt: "Modos", tr: "Modlar", zh: "模式", ja: "モード", it: "Modalità" },
+    "help.modes": { ru: "Обычная игра. ASSIST: одно касание включает умный стек - AUTO сам подбирает поворот и место для фигуры в выбранной колонке, SLIDE подводит фигуру под нависания. Тень всегда показывает точное место приземления. Только SLIDE: клавиша V (тап по кнопке включает оба сразу).", en: "Normal run: play freely. ASSIST: one tap turns the smart stack on - AUTO picks the rotation and resting spot for the column you steer to, SLIDE adds tuck-ins under overhangs. The shadow always shows exactly where the piece will land. SLIDE-only: press V (the pill turns both on together).", uk: "Звичайна гра. ASSIST: одне торкання вмикає розумний стек - AUTO сам підбирає поворот і місце для фігури у вибраній колонці, SLIDE підводить фігуру під нависання. Тінь завжди показує точне місце приземлення. Лише SLIDE: клавіша V (тап по кнопці вмикає обидва одразу).", de: "Normales Spiel. ASSIST: ein Tap schaltet den smarten Stack ein - AUTO wählt Drehung und Landeplatz für die Spalte, SLIDE schiebt Figuren unter Überhänge. Der Schatten zeigt immer genau die Landung. Nur SLIDE: Taste V (der Knopf schaltet beide zusammen ein).", fr: "Partie normale. ASSIST : un appui active le stack intelligent - AUTO choisit la rotation et la place pour la colonne visée, SLIDE glisse sous les surplombs. L'ombre montre toujours exactement l'atterrissage. SLIDE seul : touche V (le bouton active les deux ensemble).", es: "Partida normal. ASSIST: un toque activa el stack inteligente - AUTO elige la rotación y el sitio de la columna apuntada, SLIDE se desliza bajo salientes. La sombra siempre muestra exactamente dónde caerá. Solo SLIDE: tecla V (el botón activa ambos a la vez).", pt: "Partida normal. ASSIST: um toque liga o stack inteligente - AUTO escolhe a rotação e o lugar da coluna mirada, SLIDE desliza sob saliências. A sombra sempre mostra exatamente onde a peça vai cair. Só SLIDE: tecla V (o botão liga os dois juntos).", tr: "Normal oyun. ASSIST: tek dokunuş akıllı yığını açar - AUTO hedef sütun için dönüş ve iniş yerini seçer, SLIDE çıkıntıların altına kayar. Gölge her zaman tam iniş yerini gösterir. Yalnız SLIDE: V tuşu (düğme ikisini birlikte açar).", zh: "普通模式。ASSIST：轻点一下即可开启智能辅助 - AUTO 为指向的列自动选择旋转和落点，SLIDE 将方块滑入悬挑下方。影子始终精确显示落点。仅 SLIDE：按 V 键（按钮会同时开启两者）。", ja: "ノーマルプレイ。ASSIST：ワンタップでスマートスタック開始 - AUTO は向いている列の回転と着地位置を自動で選び、SLIDE は張り出しの下へ潜り込みます。影は常に正確な着地位置を示します。SLIDE のみ：V キー（ボタンは両方を同時に切り替えます）。", it: "Partita normale. ASSIST: un tocco attiva lo stack intelligente - AUTO sceglie rotazione e punto di appoggio per la colonna mirata, SLIDE scivola sotto gli sporni. L'ombra mostra sempre esattamente l'atterraggio. Solo SLIDE: tasto V (il pulsante accende entrambi insieme)." },
+    "help.sprintT": { ru: "Спринт 40 линий", en: "Sprint 40L", uk: "Спринт 40 ліній", de: "Sprint 40L", fr: "Sprint 40L", es: "Sprint 40L", pt: "Sprint 40L", tr: "Sprint 40L", zh: "40 行冲刺", ja: "スプリント40L", it: "Sprint 40L" },
+    "help.sprint": { ru: "Убери 40 линий как можно быстрее. Лучшее время хранится на этом устройстве.", en: "Clear 40 lines as fast as possible. Your best time is kept on this device.", uk: "Прибери 40 ліній як можна швидше. Найкращий час зберігається на цьому пристрої.", de: "Räume 40 Reihen so schnell wie möglich ab. Deine Bestzeit bleibt auf diesem Gerät.", fr: "Efface 40 lignes le plus vite possible. Ton meilleur temps reste sur cet appareil.", es: "Despeja 40 líneas lo más rápido posible. Tu mejor tiempo se guarda en este dispositivo.", pt: "Limpe 40 linhas o mais rápido possível. Seu melhor tempo fica neste dispositivo.", tr: "40 satırı olabildiğince hızlı temizle. En iyi süren bu cihazda saklanır.", zh: "以最快速度消除 40 行。你的最佳成绩保存在本设备上。", ja: "40 列をできるだけ速く消そう。ベストタイムはこの端末に保存されます。", it: "Elimina 40 righe il più veloce possibile. Il tuo tempo migliore resta su questo dispositivo." },
+    "help.dailyT": { ru: "Задача дня", en: "Daily seed", uk: "Завдання дня", de: "Tagesaufgabe", fr: "Défi du jour", es: "Reto diario", pt: "Desafio diário", tr: "Günlük görev", zh: "每日挑战", ja: "デイリーシード", it: "Sfida del giorno" },
+    "help.daily": { ru: "Сегодня всем достается одна и та же последовательность фигур. Твоя доска и твой лучший результат - только твои.", en: "Everyone gets the same piece sequence today. Your board and your local best are your own.", uk: "Сьогодні всім дістається однакова послідовність фігур. Твоя дошка і твій найкращий результат - тільки твої.", de: "Heute bekommt alle dieselbe Figurenfolge. Dein Board und dein Bestwert sind nur deine.", fr: "Aujourd'hui, tout le monde reçoit la même suite de pièces. Ta grille et ton record sont à toi.", es: "Hoy todos reciben la misma secuencia de piezas. Tu tablero y tu mejor marca son solo tuyos.", pt: "Hoje todos recebem a mesma sequência de peças. Seu tabuleiro e seu recorde são só seus.", tr: "Bugün herkese aynı parça sırası gelir. Tahtan ve en iyi skorun sana özeldir.", zh: "今天所有人都使用相同的方块序列。你的棋盘和你的最佳成绩只属于你自己。", ja: "今日はみんな同じピースの順です。盤面とベストスコアはあなたのもの。", it: "Oggi tutti ricevono la stessa sequenza di pezzi. Il tuo tabellone e il tuo record sono solo tuoi." },
+    "help.itemsT": { ru: "Предметы", en: "Items", uk: "Предмети", de: "Gegenstände", fr: "Objets", es: "Objetos", pt: "Itens", tr: "Eşyalar", zh: "道具", ja: "アイテム", it: "Oggetti" },
+    "help.items": { ru: "Заработанные очки попадают в кошелёк. До старта потрать их в снаряжении (бомба, резак - у каждого свой лимит). Во время игры тапни по предмету, чтобы активировать; бирюзовое превью точно показывает, что он уберёт. Предметы меняют только поле - очки они не приносят.", en: "Points you earn fill the wallet. Before a run, spend them in the loadout (bomb, cutter - each with a per-run cap). During the run, tap an item to activate it; a teal preview shows exactly what it removes. Items change the board only - they never score.", uk: "Зароблені очки потрапляють у гаманець. До старту витрать їх у спорядженні (бомба, різак - кожен зі своїм лімітом). Під час гри торкнися предмета, щоб активувати; бірюзове превью точно показує, що він прибере. Предмети змінюють тільки поле - очок вони не приносять.", de: "Verdiente Punkte füllen den Geldbeutel. Vor dem Run gib sie fürs Loadout aus (Bombe, Schneider - je mit Limit). Im Spiel tippst du einen Item an; die türkise Vorschau zeigt genau, was es entfernt. Items ändern nur das Board - sie sammeln nie Punkte.", fr: "Les points gagnés remplissent le portefeuille. Avant la partie, dépense-les en équipement (bombe, coupeur - chacun avec une limite). Pendant la partie, tape un objet pour l'activer ; un aperçu turquoise montre exactement ce qu'il enlève. Les objets ne changent que la grille - ils ne rapportent jamais de points.", es: "Los puntos ganados llenan el monedero. Antes de la partida, gástalos en el equipamiento (bomba, cortador - cada uno con su límite). Durante la partida, toca un objeto para activarlo; una previsualización turquesa muestra exactamente qué elimina. Los objetos solo cambian el tablero - nunca dan puntos.", pt: "Os pontos ganhos enchem a carteira. Antes da partida, gaste-os no equipamento (bomba, cortador - cada um com seu limite). Durante a partida, toque no item para ativá-lo; uma prévia turquesa mostra exatamente o que ele remove. Itens só mudam o tabuleiro - nunca pontuam.", tr: "Kazanılan puanlar cüzdanı doldurur. Oyundan önce onları ekipmanda harca (bomba, kesici - her biri limitli). Oyun sırasında bir eşyaya dokunarak etkinleştir; turku önizleme neyi kaldıracağını tam gösterir. Eşyalar sadece tahtayı değiştirir - asla puan vermez.", zh: "赚取的分数会存入钱包。开局前可在装备栏消费（炸弹、切割器——各有上限）。游戏中点击道具即可激活；青色预览会精确显示将消除的内容。道具只改变棋盘——从不加分。", ja: "獲得ポイントがウォレットに溜まります。プレイ前に装備として消費（ボム、カッター - それぞれ上限あり）。プレイ中はアイテムをタップして発動；ティールのプレビューが削除対象を正確に表示します。アイテムは盤面だけを変え、決してスコアを稼ぎません。", it: "I punti guadagnati riempiono il portafoglio. Prima della partita, spendili nell'equipaggiamento (bomba, taglierino - ciascuno con un limite). Durante la partita, tocca un oggetto per attivarlo; un'anteprima verde acqua mostra esattamente cosa rimuove. Gli oggetti cambiano solo il tabellone - non segnano mai punti." },
+    "help.controlsT": { ru: "Управление", en: "Controls", uk: "Керування", de: "Steuerung", fr: "Commandes", es: "Controles", pt: "Controles", tr: "Kontroller", zh: "操作", ja: "操作方法", it: "Controlli" },
+    "help.controls": { ru: "Сенсор: водить влево-вправо - движение, потянуть вниз - ускоренное падение, тап по полю - поворот. Клавиши: стрелки - движение, Up или X - поворот, Z - обратный поворот, Down - ускорение, Space - сброс, C - резерв, P - пауза, R - рестарт, A = AUTO, V = SLIDE.", en: "Touch: drag left/right to move, pull down for soft drop, tap the board to rotate. Keys: Left/Right move, Up or X rotate, Z rotate back, Down soft drop, Space hard drop, C hold, P pause, R restart, A = AUTO, V = SLIDE.", uk: "Сенсор: вести вліво-вправо - рух, потягнути вниз - прискорене падіння, тап по полю - поворот. Клавіші: стрілки - рух, Up або X - поворот, Z - зворотний поворот, Down - прискорення, Space - скидання, C - резерв, P - пауза, R - рестарт, A = AUTO, V = SLIDE.", de: "Touch: links/rechts ziehen bewegt, nach unten ziehen ist Soft Drop, Tippen dreht. Tasten: Links/Rechts bewegen, Hoch oder X drehen, Z drehen zurück, Runter Soft Drop, Space harter Drop, C halten, P Pause, R Neustart, A = AUTO, V = SLIDE.", fr: "Tactile : glisser à gauche/droite pour bouger, tirer vers le bas pour la chute rapide, tapoter pour pivoter. Touches : Gauche/Droite bougent, Haut ou X pivotent, Z pivote en sens inverse, Bas chute rapide, Espace chute immédiate, C réserve, P pause, R redémarrer, A = AUTO, V = SLIDE.", es: "Táctil: arrastra a izquierda/derecha para mover, tira hacia abajo para caída rápida, toca para rotar. Teclas: Izquierda/Derecha mueven, Arriba o X rotan, Z rota al revés, Abajo caída rápida, Espacio caída instantánea, C reserva, P pausa, R reinicio, A = AUTO, V = SLIDE.", pt: "Toque: arraste para esquerda/direita para mover, puxe para baixo para queda rápida, toque para girar. Teclas: Esquerda/Direita movem, Cima ou X giram, Z gira ao contrário, Baixo queda rápida, Espaço queda instantânea, C reserva, P pausa, R reinício, A = AUTO, V = SLIDE.", tr: "Dokunmatik: solda/sağa sürükleyerek hareket et, aşağı çek hızlı düşüş, dokun döndür. Tuşlar: Sol/Sağ hareket, Up veya X döndürür, Z ters döndürür, Down hızlı düşüş, Space anında düşüş, C yedek, P duraklat, R yeniden başlat, A = AUTO, V = SLIDE.", zh: "触屏：左右拖动移动，下拉加速下落，点击棋盘旋转。按键：左右移动，上或 X 旋转，Z 反向旋转，下加速下落，空格硬降，C 暂存，P 暂停，R 重开，A = AUTO，V = SLIDE。", ja: "タッチ：左右ドラッグで移動、下引でソフトドロップ、タップで回転。キー：左右で移動、Up または X で回転、Z で逆回転、Down ソフトドロップ、Space ハードドロップ、C ホールド、P 一時停止、R 再開、A = AUTO、V = SLIDE。", it: "Touch: trascina a sinistra/destra per muovere, tira giù per caduta rapida, tocca per ruotare. Tastiera: Sinistra/Destra muovono, Su o X ruotano, Z ruota al contrario, Giù caduta rapida, Spazio caduta istantanea, C riserva, P pausa, R ricomincia, A = AUTO, V = SLIDE." },
+    "help.scoringT": { ru: "Бонусы за очки", en: "Scoring depth", uk: "Бонуси за очки", de: "Punktbonusse", fr: "Bonus de score", es: "Bonus de puntos", pt: "Bônus de pontos", tr: "Puan bonusları", zh: "加分技巧", ja: "スコアボーナス", it: "Bonus punteggio" },
+    "help.scoring": { ru: "Комбо, серии сложных очисток, T-спины и Perfect Clear дают бонусы - но только в ручной игре. С включённым ASSIST помощь остаётся помощью: она не фармит бонусы за тебя.", en: "Combos, back-to-back difficult clears, T-spins and Perfect Clears pay bonuses - but only in manual play. With ASSIST on, the assist is an assist: it never farms depth bonuses for you.", uk: "Комбо, серії складних очищень, T-спіни та Perfect Clear дають бонуси - але лише в ручній грі. Із ввімкненим ASSIST допомога залишається допомогою: вона не фармить бонуси за тебе.", de: "Kombos, aufeinanderfolgende schwere Reihen, T-Spins und Perfect Clear geben Boni - aber nur im manuellen Spiel. Mit ASSIST bleibt die Hilfe Hilfe: sie sammelt keine Boni für dich.", fr: "Combos, séries de nettoyages difficiles, T-spins et Perfect Clear donnent des bonus - mais uniquement en jeu manuel. Avec ASSIST, l'assistance reste une assistance : elle ne ferme jamais de bonus à ta place.", es: "Combos, limpiezas difíciles seguidas, T-spins y Perfect Clear dan bonus - pero solo en juego manual. Con ASSIST, la ayuda sigue siendo ayuda: nunca farmea bonos por ti.", pt: "Combos, limpezas difíceis seguidas, T-spins e Perfect Clear dão bônus - mas só no jogo manual. Com ASSIST, a ajuda continua ajuda: nunca farme bônus por você.", tr: "Kombo, ardışık zor temizlikler, T-spin'ler ve Perfect Clear bonus verir - ama yalnızca elle oyunda. ASSIST açıkken yardım yardım olmaya devam eder: bonusları senin adına toplamaz.", zh: "连击、连续高难度消行、T 旋转和完美清除都有加分——但仅在手动游戏中。开启 ASSIST 时，辅助仍是辅助：它不会替你刷加分。", ja: "コンボ、連続ハード消し、T スピン、パーフェクトクリアはボーナスが出ますが、手動プレイのみです。ASSIST オンでもアシストはアシスト：ボーナスを代わりに稼ぎません。", it: "Combo, pulizie difficili consecutive, T-spin e Perfect Clear danno bonus - ma solo in gioco manuale. Con ASSIST l'aiuto resta un aiuto: non macina bonus per te." },
+    "ov.play": { ru: "Играть", en: "Play", uk: "Грати", de: "Spielen", fr: "Jouer", es: "Jugar", pt: "Jogar", tr: "Oyna", zh: "开始", ja: "プレイ", it: "Gioca" },
+    "ov.playAgain": { ru: "Играть снова", en: "Play again", uk: "Грати знову", de: "Nochmal", fr: "Rejouer", es: "Jugar de nuevo", pt: "Jogar de novo", tr: "Tekrar oyna", zh: "再来一局", ja: "もう一度", it: "Rigioca" },
+    "ov.resume": { ru: "Продолжить", en: "Resume", uk: "Продовжити", de: "Weiter", fr: "Reprendre", es: "Continuar", pt: "Continuar", tr: "Devam et", zh: "继续", ja: "再開", it: "Riprendi" },
+    "ov.paused": { ru: "ПАУЗА", en: "PAUSED", uk: "ПАУЗА", de: "PAUSE", fr: "PAUSE", es: "PAUSA", pt: "PAUSA", tr: "DURAKLADI", zh: "暂停", ja: "一時停止", it: "PAUSA" },
+    "ov.gameOver": { ru: "ИГРА ОКОНЧЕНА", en: "GAME OVER", uk: "ГРА ЗАКІНЧЕНА", de: "VORBEI", fr: "FIN DE PARTIE", es: "FIN DEL JUEGO", pt: "FIM DE JOGO", tr: "OYUN BİTTİ", zh: "游戏结束", ja: "ゲームオーバー", it: "GAME OVER" },
+    "ov.sprintComplete": { ru: "СПРИНТ ЗАВЕРШЁН", en: "SPRINT COMPLETE", uk: "СПРИНТ ЗАВЕРШЕНО", de: "SPRINT SCHAFF", fr: "SPRINT TERMINÉ", es: "SPRINT COMPLETADO", pt: "SPRINT CONCLUÍDO", tr: "SPRİN TAMAMLANDI", zh: "冲刺完成", ja: "スプリント完了", it: "SPRINT COMPLETATO" },
+    "ov.sprintAgain": { ru: "Спринт ещё раз", en: "Sprint again", uk: "Спринт знову", de: "Sprint nochmal", fr: "Refaire un sprint", es: "Otro sprint", pt: "Sprint de novo", tr: "Yeni sprint", zh: "再来一次冲刺", ja: "スプリント再挑戦", it: "Ancora sprint" },
+    "ov.dailyComplete": { ru: "ЗАДАЧА ДНЯ ВЫПОЛНЕНА", en: "DAILY RUN COMPLETE", uk: "ЗАВДАННЯ ДНЯ ВИКОНАНО", de: "TAGESAUFGABE ERLEDIGT", fr: "DÉFI DU JOUR TERMINÉ", es: "RETO DIARIO COMPLETADO", pt: "DESAFIO DIÁRIO CONCLUÍDO", tr: "GÜNLÜK GÖREV TAMAMLANDI", zh: "每日挑战完成", ja: "デイリー完了", it: "SFIDA GIORNALIERA COMPLETATA" },
+    "ov.sprint": { ru: "Спринт 40 линий", en: "Sprint 40L", uk: "Спринт 40 ліній", de: "Sprint 40L", fr: "Sprint 40L", es: "Sprint 40L", pt: "Sprint 40L", tr: "Sprint 40L", zh: "40 行冲刺", ja: "スプリント40L", it: "Sprint 40L" },
+    "ov.daily": { ru: "Задача дня", en: "Daily seed", uk: "Завдання дня", de: "Tagesaufgabe", fr: "Défi du jour", es: "Reto diario", pt: "Desafio diário", tr: "Günlük görev", zh: "每日挑战", ja: "デイリー", it: "Sfida del giorno" },
+    "ov.wallet": { ru: "КОШЕЛЁК", en: "WALLET", uk: "ГАМАНЕЦЬ", de: "BEUTEL", fr: "PORTEFEUILLE", es: "MONEDERO", pt: "CARTEIRA", tr: "CÜZDAN", zh: "钱包", ja: "ウォレット", it: "PORTAFOGLIO" },
+    "ov.bomb": { ru: "БОМБА", en: "BOMB", uk: "БОМБА", de: "BOMBE", fr: "BOMBE", es: "BOMBA", pt: "BOMBA", tr: "BOMBA", zh: "炸弹", ja: "ボム", it: "BOMBA" },
+    "ov.cutter": { ru: "РЕЗАК", en: "CUTTER", uk: "РІЗАК", de: "SCHNEIDER", fr: "COUPEUR", es: "CORTADOR", pt: "CORTADOR", tr: "KESİCİ", zh: "切割器", ja: "カッター", it: "TAGLIERINO" },
+    "ov.buy": { ru: "КУПИТЬ", en: "BUY", uk: "КУПИТИ", de: "KAUFEN", fr: "ACHETER", es: "COMPRAR", pt: "COMPRAR", tr: "SATIN AL", zh: "购买", ja: "買う", it: "COMPRA" },
+    "ov.use": { ru: "ИСПОЛЬЗОВАТЬ", en: "USE", uk: "ВИКОРИСТАТИ", de: "BENUTZEN", fr: "UTILISER", es: "USAR", pt: "USAR", tr: "KULLAN", zh: "使用", ja: "使う", it: "USA" },
+    "ov.persist": { ru: "кошелёк не сохраняется на этом устройстве", en: "wallet not persisted on this device", uk: "гаманець не зберігається на цьому пристрої", de: "Beutel wird auf diesem Gerät nicht gespeichert", fr: "portefeuille non conservé sur cet appareil", es: "monedero no persistido en este dispositivo", pt: "carteira não persistida neste dispositivo", tr: "cüzdan bu cihazda saklanmıyor", zh: "钱包无法在此设备上保存", ja: "ウォレットはこの端末に保存されません", it: "portafoglio non persistito su questo dispositivo" },
+    "ov.bestUpper": { ru: "РЕКОРД", en: "BEST", uk: "РЕКОРД", de: "REKORD", fr: "RECORD", es: "RÉCORD", pt: "RECORDE", tr: "REKOR", zh: "最佳", ja: "ベスト", it: "RECORD" },
+    "ov.bestLower": { ru: "рекорд {n}", en: "best {n}", uk: "рекорд {n}", de: "Rekord {n}", fr: "record {n}", es: "récord {n}", pt: "recorde {n}", tr: "rekor {n}", zh: "最佳 {n}", ja: "ベスト {n}", it: "record {n}" },
+    "ov.dailyShare": { ru: "Zellblock задача дня {date}: {score} (чистый расчёт)", en: "Zellblock daily {date}: {score} (pure)", uk: "Zellblock завдання дня {date}: {score} (чистий рахунок)", de: "Zellblock Tagesaufgabe {date}: {score} (purer Lauf)", fr: "Zellblock défi du jour {date} : {score} (pur)", es: "Zellblock reto diario {date}: {score} (puro)", pt: "Zellblock desafio diário {date}: {score} (puro)", tr: "Zellblock günlük görev {date}: {score} (saf)", zh: "Zellblock 每日挑战 {date}：{score}（纯净）", ja: "Zellblock デイリー {date}：{score}（ピュア）", it: "Zellblock sfida del giorno {date}: {score} (pure)" },
+    "sheet.hint": { ru: "Управление: стрелки · Подтвердить: тап по полю / Space / X · Отмена: Z / Esc", en: "Steer: arrows · Confirm: tap board / Space / X · Cancel: Z / Esc", uk: "Керування: стрілки · Підтвердити: тап по полю / Space / X · Скасувати: Z / Esc", de: "Steuerung: Pfeile · Bestätigen: Board tippen / Space / X · Abbrechen: Z / Esc", fr: "Pilotage : flèches · Confirmer : tap plateau / Espace / X · Annuler : Z / Échap", es: "Control: flechas · Confirmar: tocar tablero / Espacio / X · Cancelar: Z / Esc", pt: "Controle: setas · Confirmar: tocar tabuleiro / Espaço / X · Cancelar: Z / Esc", tr: "Kumanda: oklar · Onayla: tahtaya dokun / Space / X · İptal: Z / Esc", zh: "控制：方向键 · 确认：点击棋盘 / Space / X · 取消：Z / Esc", ja: "操作：矢印 · 確定：盤面タップ / Space / X · キャンセル：Z / Esc", it: "Controllo: frecce · Conferma: toca il tabellone / Spazio / X · Annulla: Z / Esc" },
+    "touch.left": { ru: "влево", en: "left", uk: "ліворуч", de: "links", fr: "gauche", es: "izquierda", pt: "esquerda", tr: "sol", zh: "左", ja: "左", it: "sinistra" },
+    "touch.softdrop": { ru: "ускоренное падение", en: "soft drop", uk: "прискорене падіння", de: "Soft Drop", fr: "chute rapide", es: "caída rápida", pt: "queda rápida", tr: "hızlı düşüş", zh: "加速下落", ja: "ソフトドロップ", it: "caduta rapida" },
+    "touch.right": { ru: "вправо", en: "right", uk: "праворуч", de: "rechts", fr: "droite", es: "derecha", pt: "direita", tr: "sağ", zh: "右", ja: "右", it: "destra" },
+    "touch.rotate": { ru: "поворот", en: "rotate", uk: "поверт", de: "Drehen", fr: "pivoter", es: "rotar", pt: "girar", tr: "döndür", zh: "旋转", ja: "回転", it: "ruota" },
+    "touch.drop": { ru: "сброс", en: "hard drop", uk: "скидання", de: "Harter Drop", fr: "chute immédiate", es: "caída instantánea", pt: "queda instantânea", tr: "anında düşüş", zh: "硬降", ja: "ハードドロップ", it: "caduta istantanea" },
+    "rail.bomb": { ru: "Бомба", en: "Bomb", uk: "Бомба", de: "Bombe", fr: "Bombe", es: "Bomba", pt: "Bomba", tr: "Bomba", zh: "炸弹", ja: "ボム", it: "Bomba" },
+    "rail.cutter": { ru: "Резак", en: "Cutter", uk: "Різак", de: "Schneider", fr: "Coupeur", es: "Cortador", pt: "Cortador", tr: "Kesici", zh: "切割器", ja: "カッター", it: "Taglierino" }
+  };
+  let langManual = null; // manual override: setLang() writes it + localStorage "zellLang"
+  function matchLang(code) {
+    if (!code) return null;
+    const c = String(code).toLowerCase();
+    if (LANGS.indexOf(c) !== -1) return c;
+    const p = c.split("-")[0];
+    for (const l of LANGS) if (l === p) return l;
+    return null;
+  }
+  function resolveLang() {
+    if (langManual) { const m = matchLang(langManual); if (m) return m; }
+    try {
+      const v = localStorage.getItem("zellLang");
+      if (v) { const m = matchLang(v); if (m) return m; }
+    } catch (e) { /* guarded: storage may throw; detection is best-effort */ }
+    const iu = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initDataUnsafe;
+    const code = iu && iu.user && iu.user.language_code;
+    if (code) { const m = matchLang(code); if (m) return m; }
+    let nav = "";
+    try { nav = (typeof navigator !== "undefined" && navigator && navigator.language) || ""; } catch (e) {}
+    const m2 = matchLang(nav);
+    if (m2) return m2;
+    return "en";
+  }
+  let lang = resolveLang();
+  function t(key, params) {
+    const row = I18N[key];
+    let v = row ? (row[lang] != null ? row[lang] : row.en) : null;
+    if (v == null) {
+      // loud in dev, never fatal: the key name renders so the gap is visible
+      if (typeof console !== "undefined" && console.error &&
+          (typeof window === "undefined" || window.__ZELL_DEV !== false))
+        console.error("[i18n] missing key:", key);
+      return key;
+    }
+    if (params) v = String(v).replace(/\{(\w+)\}/g, (m, n) => (params[n] !== undefined ? String(params[n]) : m));
+    return v;
+  }
+  function setLang(code) {
+    langManual = String(code == null ? "" : code).trim().toLowerCase();
+    try { localStorage.setItem("zellLang", langManual); } catch (e) { /* session-only override is fine */ }
+    lang = resolveLang();
+    applyI18n();
+    return lang;
+  }
+  // re-render EVERY DOM-bound string through t(): static labels, the state-
+  // dependent overlay (only while it is visible), sheet + help + language row.
+  function applyI18n() {
+    const g = id => document.getElementById(id);
+    const setT = (id, key) => { const el = g(id); if (el) el.textContent = t(key); };
+    const setA = (id, key) => { const el = g(id); if (el && el.setAttribute) el.setAttribute("aria-label", t(key)); };
+    setT("lblScore", "hud.score");
+    setT("lblLevel", "hud.level");
+    const hc = g("holdCv"); if (hc) hc.title = t("hud.hold");
+    if (assistBtn) { assistBtn.textContent = t("assist.label"); if ("title" in assistBtn) assistBtn.title = t("assist.title"); }
+    const wc = g("walletChip"); if (wc) wc.title = t("wallet.title");
+    const hbp = g("helpBtn"); if (hbp) hbp.title = t("help.pillTitle");
+    setT("ovSprintBtn", "ov.sprint");
+    setT("ovDailyBtn", "ov.daily");
+    setT("ovHelpBtn", "help.btn");
+    if (overlay && !overlay.classList.contains("hidden")) {
+      // state-dependent overlay text: re-render ONLY what the current state owns
+      if (paused && !gameOver) {
+        ovTitle.textContent = t("ov.paused");
+        ovBtn.textContent = t("ov.resume");
+      } else if (gameOver) {
+        ovTitle.textContent = dailyMode ? t("ov.dailyComplete") : t("ov.gameOver");
+        ovBtn.textContent = t("ov.playAgain");
+        if (ovInfo) {
+          if (dailyMode) {
+            const b = dailyBestLoad();
+            ovInfo.textContent = t("ov.dailyShare", { date: dailyDate, score }) +
+              (b != null ? " · " + t("ov.bestLower", { n: b }) : "");
+            ovInfo.classList.remove("hidden");
+          } else ovInfo.classList.add("hidden");
+        }
+      } else if (sprintDone) {
+        ovTitle.textContent = t("ov.sprintComplete");
+        ovBtn.textContent = t("ov.sprintAgain");
+        const b = bestSprintLoad();
+        if (ovInfo) {
+          ovInfo.textContent = (sprintFinalMs / 1000).toFixed(2) + "s" +
+            (b != null ? "   " + t("ov.bestUpper") + " " + (b / 1000).toFixed(2) + "s" : "");
+          ovInfo.classList.remove("hidden");
+        }
+      } else {
+        ovTitle.textContent = "ZELLBLOCK"; // brand: never translated
+        ovBtn.textContent = t("ov.play");
+      }
+    }
+    setT("sheetHint", "sheet.hint");
+    setT("sheetClose", "help.close");
+    setT("sheetBombUse", "ov.use");
+    setT("sheetCutterUse", "ov.use");
+    setT("loBombBuy", "ov.buy");
+    setT("loCutterBuy", "ov.buy");
+    setT("walletWarnOv", "ov.persist");
+    setT("walletWarnSheet", "ov.persist");
+    setA("tbLeft", "touch.left");
+    setA("tbSoft", "touch.softdrop");
+    setA("tbRight", "touch.right");
+    setA("tbRot", "touch.rotate");
+    setA("tbDrop", "touch.drop");
+    setA("railBomb", "rail.bomb");
+    setA("railCutter", "rail.cutter");
+    // help sheet sections
+    setT("helpTitle", "help.title");
+    setT("helpClose", "help.close");
+    setT("helpModesT", "help.modesT");
+    setT("helpModes", "help.modes");
+    setT("helpSprintT", "help.sprintT");
+    setT("helpSprint", "help.sprint");
+    setT("helpDailyT", "help.dailyT");
+    setT("helpDaily", "help.daily");
+    setT("helpItemsT", "help.itemsT");
+    setT("helpItems", "help.items");
+    setT("helpControlsT", "help.controlsT");
+    setT("helpControls", "help.controls");
+    setT("helpScoringT", "help.scoringT");
+    setT("helpScoring", "help.scoring");
+    setT("helpLangT", "help.lang");
+    renderHelpLangs();
+    updateItemUI();
+  }
+  // language row inside the help sheet: one small button per bundled language.
+  // Rendered ONCE; syncLangBtns() only moves the .on class. Adding a language
+  // later = adding it to LANGS (+ its table column): the row grows by itself.
+  const langBtns = {};
+  let langsRendered = false;
+  function renderHelpLangs() {
+    if (!langsRendered) {
+      const box = document.getElementById("helpLangs");
+      if (!box || typeof document.createElement !== "function") return;
+      langsRendered = true;
+      for (const code of LANGS) {
+        const b = document.createElement("button");
+        b.textContent = LANG_NAMES[code] || code.toUpperCase();
+        if (b.addEventListener) b.addEventListener("click", () => setLang(code));
+        langBtns[code] = b;
+        if (box.appendChild) box.appendChild(b);
+      }
+    }
+    for (const code of LANGS) {
+      const b = langBtns[code];
+      if (b && b.classList) b.classList.toggle("on", code === lang);
+    }
+  }
+  // help sheet open/close: BOTH entries ("?" pill + overlay Help button) open
+  // the SAME sheet; the panel is position:fixed and scrolls internally, the
+  // body never does (zero-scroll invariant).
+  const helpSheetEl = document.getElementById("helpSheet");
+  const helpBtnEl = document.getElementById("helpBtn");
+  const helpCloseEl = document.getElementById("helpClose");
+  function openHelp() {
+    if (!helpSheetEl) return;
+    hideItemSheet(); // the two fixed panels never stack
+    helpSheetEl.classList.remove("hidden");
+  }
+  function closeHelp() { if (helpSheetEl) helpSheetEl.classList.add("hidden"); }
+  function toggleHelp() {
+    if (helpSheetEl && helpSheetEl.classList.contains("hidden")) openHelp();
+    else closeHelp();
+  }
+  if (helpBtnEl && helpBtnEl.addEventListener) helpBtnEl.addEventListener("click", toggleHelp);
+  if (ovHelpBtn && ovHelpBtn.addEventListener) ovHelpBtn.addEventListener("click", openHelp);
+  if (helpCloseEl && helpCloseEl.addEventListener) helpCloseEl.addEventListener("click", closeHelp);
 
   let grid, cur, holdType, canHold, queue, bag;
   let score, lines, level, dropTimer, dropInterval, lastTime;
@@ -1729,13 +2015,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     stockB = 0; stockC = 0;
     walletEarn(score);
     const best = bestSprintLoad();
-    ovTitle.textContent = "SPRINT COMPLETE";
+    ovTitle.textContent = t("ov.sprintComplete");
     if (ovInfo) {
       ovInfo.textContent = (sprintFinalMs / 1000).toFixed(2) + "s" +
-        (best != null ? "   BEST " + (best / 1000).toFixed(2) + "s" : "");
+        (best != null ? "   " + t("ov.bestUpper") + " " + (best / 1000).toFixed(2) + "s" : "");
       ovInfo.classList.remove("hidden");
     }
-    ovBtn.textContent = "Sprint again";
+    ovBtn.textContent = t("ov.sprintAgain");
     overlay.classList.remove("hidden");
   }
   function start() {
@@ -1793,16 +2079,16 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       fx.dbg.collapse++;
       if (!overFxRaf) overFxRaf = requestAnimationFrame(fxOverPump);
     }
-    ovTitle.textContent = "GAME OVER";
-    ovBtn.textContent = "Play again";
+    ovTitle.textContent = t("ov.gameOver");
+    ovBtn.textContent = t("ov.playAgain");
     if (dailyMode) {
       // daily run: own separated board (pure) - local per-date best + share line
       dailyBestSave(score);
       const best = dailyBestLoad();
-      ovTitle.textContent = "DAILY RUN COMPLETE";
+      ovTitle.textContent = t("ov.dailyComplete");
       if (ovInfo) {
-        ovInfo.textContent = "Zellblock daily " + dailyDate + ": " + score + " (pure)" +
-          (best != null ? " · best " + best : "");
+        ovInfo.textContent = t("ov.dailyShare", { date: dailyDate, score }) +
+          (best != null ? " · " + t("ov.bestLower", { n: best }) : "");
         ovInfo.classList.remove("hidden");
       }
     } else if (ovInfo) ovInfo.classList.add("hidden");
@@ -1812,8 +2098,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (!running || gameOver) return;
     paused = !paused;
     if (paused) {
-      ovTitle.textContent = "PAUSED";
-      ovBtn.textContent = "Resume";
+      ovTitle.textContent = t("ov.paused");
+      ovBtn.textContent = t("ov.resume");
       overlay.classList.remove("hidden");
     } else overlay.classList.add("hidden");
   }
@@ -2249,12 +2535,12 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   const railBombCountEl = document.getElementById("railBombCount");
   const railCutterCountEl = document.getElementById("railCutterCount");
   function updateItemUI() {
-    if (sheetWalletEl) sheetWalletEl.textContent = "WALLET " + walletPts;
-    if (sheetBombLblEl) sheetBombLblEl.textContent = "BOMB " + stockB;
-    if (sheetCutterLblEl) sheetCutterLblEl.textContent = "CUTTER " + stockC;
-    if (loWalletEl) loWalletEl.textContent = "WALLET " + walletPts;
-    if (loBombLblEl) loBombLblEl.textContent = "BOMB " + loadoutB + "/" + ITEM_CAP.bomb + " · " + ITEM_COST.bomb;
-    if (loCutterLblEl) loCutterLblEl.textContent = "CUTTER " + loadoutC + "/" + ITEM_CAP.cutter + " · " + ITEM_COST.cutter;
+    if (sheetWalletEl) sheetWalletEl.textContent = t("ov.wallet") + " " + walletPts;
+    if (sheetBombLblEl) sheetBombLblEl.textContent = t("ov.bomb") + " " + stockB;
+    if (sheetCutterLblEl) sheetCutterLblEl.textContent = t("ov.cutter") + " " + stockC;
+    if (loWalletEl) loWalletEl.textContent = t("ov.wallet") + " " + walletPts;
+    if (loBombLblEl) loBombLblEl.textContent = t("ov.bomb") + " " + loadoutB + "/" + ITEM_CAP.bomb + " · " + ITEM_COST.bomb;
+    if (loCutterLblEl) loCutterLblEl.textContent = t("ov.cutter") + " " + loadoutC + "/" + ITEM_CAP.cutter + " · " + ITEM_COST.cutter;
     // chip + badges track earn/buy/spend through this ONE update path
     if (walletChipEl) walletChipEl.textContent = "◆ " + fmtPts(walletPts);
     if (railBombCountEl) railBombCountEl.textContent = String(stockB);
@@ -2320,6 +2606,9 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // wallet: load the persistent earned-point balance once at init (guarded)
   walletPts = walletLoad();
   updateItemUI();
+  // i18n: resolve the language once at init and bind EVERY DOM string through t()
+  lang = resolveLang();
+  applyI18n();
   // themeParams are read ONCE at init: mapped into themeState (JS variables that
   // draw() reads). Absent in a plain browser -> applyThemeParams is a no-op and
   // the hardcoded colors stay.
@@ -2434,7 +2723,14 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       persisted: walletPersistOk }),
     // round-2: snapshot of fx firing counters (zeroed by fxReset on start, incremented
     // only inside FX-gated hooks) so the suite can prove hooks fire and gating works
-    fxDbg };
+    fxDbg,
+    // I18N test surface: setLang(code) applies a manual override (persisted under
+    // "zellLang") and re-renders every bound DOM string; langDbg() snapshots the
+    // resolved language, the override, the bundled set and the FULL table (the
+    // coverage check walks table[key][lang]); t() is exposed for the missing-key path
+    setLang,
+    langDbg: () => ({ lang, override: langManual, available: LANGS.slice(), table: I18N }),
+    t };
 })();
 </script>
 </body>
