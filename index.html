@@ -1073,8 +1073,33 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   //   C    hold                   A/V  AUTO/SLIDE toggle (placement-relevant)
   // Non-placement inputs (pause, restart, fx) are NOT logged. A future server
   // re-simulates (seed, log) through the SAME handlers to verify scores.
+  //
+  // BACKEND PHASE 0 (replay fidelity, disclosed plumbing - NO gameplay behavior
+  // changes): ITEM ACTIONS JOIN THE LOG. Every run-relevant item action is
+  // recorded IN ORDER as a typed record, so (seed, log) re-simulates the FULL
+  // run - purchases with their wallet deduction, stock, target mode, cursor and
+  // effects - through the same code paths the live channels call:
+  //   U:<kind>    useItem entry (stock decrement, target mode opens)
+  //   X           cancel (stock restore)        F   confirm (effect application)
+  //   c:<x>,<y>   cursor move/set while the target is up (the CLAMPED result -
+  //               setItemCursor reproduces it byte-for-byte, so move- and
+  //               set-based channels log the same shape)
+  //   q:<kind>    mid-run quick-buy (rail tap at 0 stock: wallet deduction of
+  //               itemPrice at this score + stock 1 + use - the deduction is
+  //               re-derived deterministically on replay, never stored)
+  //   b:<kind>:<n> loadout purchase (overlay BUY: wallet deduction + loadout n)
+  // A loadout buy made BETWEEN runs cannot live in actLog (start() clears it),
+  // so idle buys queue in pendingBuys and start() snapshots that list into
+  // preLog - the run's PRE-LOG. inputLog() returns {seed, log, pre, mode, goal,
+  // date}; replay(log) applies pre BEFORE start() (the loadout then becomes this
+  // run's stock through the unchanged start() path) and restores the run mode.
   let logSeed = 0, actLog = [];
+  let preLog = [], pendingBuys = [];
   function logAct(code) { actLog.push(code); }
+  // buy() is the ONE logged action that can happen outside a run: an idle buy
+  // queues for the next start(), a buy during a live run (test surface) joins
+  // the run log in order - same record shape either way.
+  function logBuy(code) { if (running) actLog.push(code); else pendingBuys.push(code); }
   // Daily seed mode: a run pinned to today's date (YYYYMMDD hashed). Pure board
   // (7-bag only), own separated leaderboard per the settled decision; local
   // per-date best under its OWN localStorage key (never the sprint key).
@@ -2565,6 +2590,9 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     itemTarget = null; itemCursor = null;
     updateItemUI();
     logSeed = seed; actLog = []; // input log: seed header + fresh action list for this run
+    // BACKEND PHASE 0: the between-run loadout buys snapshot into this run's
+    // pre-log (replay applies them BEFORE start() so the loadout becomes stock)
+    preLog = pendingBuys; pendingBuys = [];
     fxReset(); // presentation-only hygiene: every fx struct starts empty on a new game
     if (FX) { // CRT power-on bookend + ambient hue anchored to level 1
       fx.bootAt = performance.now();
@@ -3052,6 +3080,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     walletSave();
     if (kind === "bomb") loadoutB += can; else loadoutC += can;
     updateItemUI();
+    logBuy("b:" + kind + ":" + can); // replay-fidelity log: wallet deduction + loadout n (see the input-log comment)
     return true;
   }
   // Smart default targets - REWORKED in this cycle run (2026-12-06 playtest
@@ -3154,6 +3183,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (kind === "bomb") stockB--; else stockC--; // stock leaves on entry; cancel restores it
     itemTarget = kind;
     itemCursor = itemDefaultCursor(kind); // smart default: the player can still steer the row
+    logAct("U:" + kind); // replay-fidelity log: stock decrement + target-mode entry (every channel: rail, sheet, hook)
     // items-juice (ArmChargeIn): entering target mode ARMS the item with one
     // charge pulse - the telegraph band eases 0->peak alpha and the outline draws
     // in at scale 1.05->1.0 over 160ms (single entry cycle, no ambient pulse).
@@ -3176,11 +3206,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   function setItemCursor(x, y) {
     if (!itemTarget) return false;
     itemCursor = itemCursorClamp(x, y, itemTarget);
+    logAct("c:" + itemCursor.x + "," + itemCursor.y); // replay-fidelity log: the CLAMPED result (keyboard, tap-aim, sheet)
     return true;
   }
   function moveItemCursor(dx, dy) {
     if (!itemTarget) return false;
     itemCursor = itemCursorClamp(itemCursor.x + dx, itemCursor.y + dy, itemTarget);
+    logAct("c:" + itemCursor.x + "," + itemCursor.y); // same shape as set: replay re-applies via setItemCursor (idempotent clamp)
     return true;
   }
   function cancelItemTarget() {
@@ -3189,6 +3221,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     itemTarget = null;
     itemCursor = null;
     updateItemUI();
+    logAct("X"); // replay-fidelity log: cancel (stock restore) - every channel: KeyZ/Esc, rail re-tap, sheet
     return true;
   }
   // cells the active target would affect - the preview and the effect read this
@@ -3357,6 +3390,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     itemTarget = null;
     itemCursor = null;
     updateItemUI();
+    logAct("F"); // replay-fidelity log: confirm (effect application) - keyboard, tap-aim and hook channels
     return true;
   }
   // ---- item UI: overlay loadout rows + the in-run bottom sheet (fixed panel
@@ -3496,6 +3530,11 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     walletSave();
     if (kind === "bomb") stockB = 1; else stockC = 1;
     updateItemUI();
+    // replay-fidelity log: the quick-buy deduction happened (price = itemPrice at
+    // this score - re-derived deterministically on replay, never stored). Logged
+    // BEFORE the use attempt: a refused use rolls the wallet+stock back on BOTH
+    // sides through the same code path, so the log stays faithful either way.
+    logAct("q:" + kind);
     if (useItem(kind)) { hideItemSheet(); draw(); return; }
     // cannot use right now (not a calm moment / nothing worth targeting): never
     // charge for an item the player cannot use - full rollback + deny flash
@@ -3553,13 +3592,47 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       case "C": doHold(); break;
       case "A": toggleAuto(); break;
       case "V": toggleSlide(); break;
-      default: break; // unknown codes are ignored: the log format stays forward-compatible
+      // BACKEND PHASE 0 item codes (see the input-log comment at logAct): the
+      // replay drives the SAME handlers the live channels call - useItem through
+      // the hook/rail path, the cursor through setItemCursor (move-based channels
+      // log the clamped RESULT, so a set reproduces it byte-for-byte), confirm /
+      // cancel through the settled functions, and the quick-buy by re-tapping the
+      // rail: railTap re-derives the same buy branch at the same score/wallet.
+      case "F": confirmItemTarget(); break;
+      case "X": cancelItemTarget(); break;
+      default: {
+        const um = /^(U|q):(bomb|cutter)$/.exec(code);
+        if (um) { if (um[1] === "U") useItem(um[2]); else railTap(um[2]); break; }
+        const cm = /^c:(-?\d+),(-?\d+)$/.exec(code);
+        if (cm) { setItemCursor(Number(cm[1]), Number(cm[2])); break; }
+        const bm = /^b:(bomb|cutter):(\d+)$/.exec(code);
+        if (bm) { buy(bm[1], Number(bm[2])); break; }
+        break; // unknown codes are ignored: the log format stays forward-compatible
+      }
     }
   }
   function replay(log) {
     if (!log || typeof log.seed !== "number" || !Array.isArray(log.log)) return null;
+    // BACKEND PHASE 0 (replay fidelity, disclosed): IDLE NORMALIZATION. A fresh
+    // instance sits idle (running=false) before its first start(), and the
+    // between-run buy price reads runScore() (0 while idle). A same-instance
+    // replay could otherwise price the pre-log against the previous run's
+    // leftover score, so replay forces the idle flag first: fresh-instance parity.
+    running = false;
     reseed(log.seed);
-    start();
+    // PRE-LOG: between-run loadout buys, applied BEFORE start() so the loadout
+    // becomes this run's stock through the unchanged start() path (the funds
+    // gate, caps and prices re-run inside buy() itself - never re-implemented).
+    if (Array.isArray(log.pre)) for (const code of log.pre) applyInputCode(code);
+    // MODE RESTORE: the header carries the run mode; replay re-arms it through
+    // the same entry points the buttons call (startSprint re-runs start()).
+    if (log.mode === "sprint") startSprint(Number(log.goal) > 0 ? Math.trunc(Number(log.goal)) : 40);
+    else if (log.mode === "daily") {
+      start();
+      dailyMode = true; // start() clears it: re-arm right after (the startDaily pattern)
+      dailyDate = (typeof log.date === "string" && log.date) ? log.date : dailyDateString();
+    }
+    else start();
     let t = performance.now();
     let guard = 0;
     const settled = () => gameOver || (!anim && !pendingLock && cur);
@@ -3577,6 +3650,12 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       applyInputCode(code);
     }
     while (!settled() && guard++ < 20000) step();
+    // BACKEND PHASE 0: final idempotent earn sync (endGame/finishSprint parity) -
+    // the exactly-once live-earn ledger pays any delta the last updateHud
+    // chokepoint did not, so the replayed wallet matches the live one at capture
+    // time even when the run did not top out. Plumbing only: delta<=0 is a no-op.
+    syncWalletEarn();
+    walletFlushSave();
     lastTime = performance.now(); // hand the clock back to the live rAF loop
     return snapshot();
   }
@@ -3605,7 +3684,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // re-derive the production default (Date) seed: verifies the default surface
     // on demand, after other scenarios have used reseed()
     useDateSeed: () => { seed = deriveDateSeed(); seedSource = "date"; rngState = seed | 0; },
-    inputLog: () => ({ seed: logSeed, log: actLog.slice() }),
+    // BACKEND PHASE 0: the log header carries the pre-log (between-run loadout
+    // buys) and the run mode, so replay(log) is self-contained: (seed, log, pre,
+    // mode, goal, date) re-simulates the FULL run state. Additive fields - the
+    // seed/log contract of the async foundation is unchanged.
+    inputLog: () => ({ seed: logSeed, log: actLog.slice(), pre: preLog.slice(),
+      mode: sprintMode ? "sprint" : dailyMode ? "daily" : "classic",
+      goal: sprintMode ? sprintGoal : 0, date: dailyMode ? dailyDate : "" }),
     replay,
     snapshot,
     queueDbg: () => ({ queue: queue.slice(), bag: bag.slice() }),
