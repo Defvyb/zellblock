@@ -1359,6 +1359,7 @@ at init and on every language switch. -->
     }
     let logSeed = 0, actLog = [];
     let preLog = [], pendingBuys = [];
+    let runStartAuto = false, runStartSlide = false;
     function logAct(code) {
       actLog.push(code);
     }
@@ -2783,6 +2784,8 @@ at init and on every language switch. -->
       updateItemUI();
       logSeed = seed;
       actLog = [];
+      runStartAuto = autoMode;
+      runStartSlide = slideMode;
       preLog = pendingBuys;
       pendingBuys = [];
       fxReset();
@@ -3498,10 +3501,10 @@ at init and on every language switch. -->
         }
       }
       if (anyWob) fx.dbg.settleWobble++;
+      bestDirty = true;
       if (cur && collide(cur)) {
         let guard = 0;
         while (collide(cur) && guard++ < ROWS * 2) cur.y--;
-        bestDirty = true;
       }
     }
     function confirmItemTarget() {
@@ -3715,6 +3718,10 @@ at init and on every language switch. -->
     function replay(log) {
       if (!log || typeof log.seed !== "number" || !Array.isArray(log.log)) return null;
       running = false;
+      autoMode = !!log.auto;
+      slideMode = !!log.slide;
+      syncAssistUI();
+      bestDirty = true;
       reseed(log.seed);
       if (Array.isArray(log.pre)) for (const code of log.pre) applyInputCode(code);
       if (log.mode === "sprint") startSprint(Number(log.goal) > 0 ? Math.trunc(Number(log.goal)) : 40);
@@ -3816,13 +3823,20 @@ at init and on every language switch. -->
       // buys) and the run mode, so replay(log) is self-contained: (seed, log, pre,
       // mode, goal, date) re-simulates the FULL run state. Additive fields - the
       // seed/log contract of the async foundation is unchanged.
+      // PHYSICS AUDIT FIX (2026-12-06, BUG 2): additive auto/slide header fields
+      // - the assist flags AT RUN START (captured in start()). Old payloads
+      // without them replay as false/false (the fresh-instance base); in-run
+      // A/V records still toggle from there, so the contract is unchanged for
+      // logs that never ran under a carried-over ASSIST stack.
       inputLog: () => ({
         seed: logSeed,
         log: actLog.slice(),
         pre: preLog.slice(),
         mode: sprintMode ? "sprint" : dailyMode ? "daily" : "classic",
         goal: sprintMode ? sprintGoal : 0,
-        date: dailyMode ? dailyDate : ""
+        date: dailyMode ? dailyDate : "",
+        auto: runStartAuto,
+        slide: runStartSlide
       }),
       replay,
       snapshot,
