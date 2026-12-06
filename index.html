@@ -75,6 +75,10 @@
     background: rgba(10,13,26,.85); border-radius: 10px; backdrop-filter: blur(3px);
     line-height: 1.4;
     z-index: 20; /* the overlay covers the WHOLE board - nothing floats over it (owner invariant 2026-12-06) */
+    /* fix run 2026-12-06: OVERFLOW POLICY - a multi-line daily-share line can
+    exceed the board on short phones; the scroll is PANEL-INTERNAL (the body
+    keeps overflow:hidden - the zero-scroll invariant holds) */
+    overflow-y: auto;
   }
   .overlay h2 { font-size: clamp(20px, 5vh, 30px); letter-spacing: 3px; }
   .overlay button {
@@ -218,6 +222,11 @@
   never see it: the FX scalar that rule forces to 0 gates the class from JS. */
   @keyframes badge-bump { from { transform: scale(1.25); } to { transform: scale(1); } }
   .rail-badge.bump { animation: badge-bump 150ms ease-out; }
+  /* fix run 2026-12-06: the wallet chip reacts to EARNS like the rail badges do
+  (walletEarnAdd adds .bump when pay > 0, FX-gated inside badgeBump). Same
+  transform-only keyframe: a scaling chip in the header cannot shift layout
+  (zero-scroll invariant). */
+  #walletChip.bump { animation: badge-bump 150ms ease-out; }
   /* live price tag (owner honesty mandate 2026-12-06): the price is VISIBLE
   BEFORE the tap. Absolutely positioned INSIDE the bar button (bottom strip,
   below the icon) - absolute inside a fixed-height button can never shift
@@ -273,6 +282,10 @@
         <span id="ovStreakChip" class="streak-chip">🔥 0</span>
         <button id="ovFreezeBuy" class="secondary freeze-buy">❄ 750</button>
       </div>
+      <!-- fix run 2026-12-06: streak persistence honesty line (walletPersistOk
+      pattern): visible ONLY while the guarded storage paths throw. Text is an
+      English default that applyI18n re-renders through t("streak.persistWarn"). -->
+      <span id="streakWarnOv" class="wallet-warn hidden">streak not persisted on this device</span>
       <!-- SETTINGS HUB (owner wave 2026-12-06): lives in the overlay, so it is
       present in the pause overlay too; opens the SAME settings panel as the gear
       (the old "?" entry became the gear - id kept, repurposed) -->
@@ -341,8 +354,22 @@ at init and on every language switch. -->
     <button id="helpClose" class="pill">CLOSE</button>
   </div>
   <div class="help-body">
+    <!-- fix run 2026-12-06 (LANGUAGE SECTION ORDER): Language + Options moved to
+    the TOP of the panel - on a 360px phone they were 7th inside the 52vh
+    internally-scrolling body, below the fold with no affordance. The help
+    sections follow. -->
+    <h3 id="helpLangT">Language</h3>
+    <div id="helpLangs" class="help-langs"></div>
+    <!-- SETTINGS HUB stub section (owner invariant wave 2026-12-06: orientation
+    and settings choices will live here - «выбор ориентации в опциях»). -->
+    <h3 id="helpOptionsT">Options</h3>
+    <p id="helpOptions">Orientation and other game settings will live here. Until then, every control and rule is in the sections above.</p>
     <h3 id="helpModesT">Modes</h3>
     <p id="helpModes">Normal run: play freely. ASSIST: one tap turns the smart stack on - AUTO picks the rotation and resting spot for the column you steer to, SLIDE adds tuck-ins under overhangs. The shadow always shows exactly where the piece will land. SLIDE-only: press V (the pill turns both on together).</p>
+    <!-- fix run 2026-12-06 (STREAK/FREEZE EXPLAINED): the daily-streak rules a
+    novice needed were nowhere in the hub. Right after Modes, t()-backed. -->
+    <h3 id="helpStreakT">Daily streak</h3>
+    <p id="helpStreak">Finish a Daily run to grow your streak. A freeze charge bridges ONE missed day (buy it next to the Daily button - the price is on the button). Normal and Sprint runs never count. Every 7 days the streak pays a wallet bonus.</p>
     <h3 id="helpSprintT">Sprint 40L</h3>
     <p id="helpSprint">Clear 40 lines as fast as possible. Your best time is kept on this device.</p>
     <h3 id="helpDailyT">Daily seed</h3>
@@ -353,12 +380,6 @@ at init and on every language switch. -->
     <p id="helpControls">Touch: drag left/right to move, pull down for soft drop, tap the board to rotate. Keys: Left/Right move, Up or X rotate, Z rotate back, Down soft drop, Space hard drop, C hold, P pause, R restart, A = AUTO, V = SLIDE.</p>
     <h3 id="helpScoringT">Scoring depth</h3>
     <p id="helpScoring">Combos, back-to-back difficult clears, T-spins and Perfect Clears pay bonuses - but only in manual play. With ASSIST on, the assist is an assist: it never farms depth bonuses for you.</p>
-    <h3 id="helpLangT">Language</h3>
-    <div id="helpLangs" class="help-langs"></div>
-    <!-- SETTINGS HUB stub section (owner invariant wave 2026-12-06: orientation
-    and settings choices will live here - «выбор ориентации в опциях»). -->
-    <h3 id="helpOptionsT">Options</h3>
-    <p id="helpOptions">Orientation and other game settings will live here. Until then, every control and rule is in the sections above.</p>
   </div>
 </div>
 <script>
@@ -767,7 +788,18 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // same disclosure as the settings-hub keys above).
     "streak.title": { ru: "Серия дней", en: "daily streak", uk: "Серія днів", de: "Tagessträhne", fr: "série quotidienne", es: "racha diaria", pt: "sequência diária", tr: "günlük seri", zh: "每日连续", ja: "連続日数", it: "striscia giornaliera" },
     "freeze.buy": { ru: "Заморозка: защищает один пропущенный день", en: "Freeze: protects one missed day", uk: "Заморозка: захищає один пропущений день", de: "Freeze: schützt einen verpassten Tag", fr: "Gel : protège un jour manqué", es: "Congelación: protege un día perdido", pt: "Congelamento: protege um dia perdido", tr: "Dondurma: bir kaçırılan günü korur", zh: "冰冻：保护一个错过的日子", ja: "フリーズ：スキップした1日を保護", it: "Gelo: protegge un giorno perso" },
-    "ov.freezeUsed": { ru: "заморозка сберекла серию", en: "freeze used — streak protected", uk: "заморозка зберегла серію", de: "Freeze genutzt — Serie geschützt", fr: "gel utilisé — série protégée", es: "congelación usada — racha protegida", pt: "congelamento usado — sequência protegida", tr: "dondurma kullanıldı — seri korundu", zh: "已用冰冻——连续未断", ja: "フリーズ使用－連続記録維持", it: "gelo usato — striscia protetta" }
+    // fix run 2026-12-06 (RU TYPO): «сберекла» was a coinage -> «сберегла».
+    // Other languages untouched.
+    "ov.freezeUsed": { ru: "заморозка сберегла серию", en: "freeze used — streak protected", uk: "заморозка зберегла серію", de: "Freeze genutzt — Serie geschützt", fr: "gel utilisé — série protégée", es: "congelación usada — racha protegida", pt: "congelamento usado — sequência protegida", tr: "dondurma kullanıldı — seri korundu", zh: "已用冰冻——连续未断", ja: "フリーズ使用－連続記録維持", it: "gelo usato — striscia protetta" },
+    // fix run 2026-12-06 (STREAK/FREEZE EXPLAINED + MILESTONE CELEBRATION +
+    // STREAK PERSISTENCE WARNING): the settings-hub streak section, the daily-
+    // complete milestone line and the streak persistence warning. ru/en/uk
+    // written; de/fr/es/pt/tr/zh/ja/it are MACHINE QUALITY (same disclosure as
+    // the settings-hub keys above).
+    "help.streakT": { ru: "Серия дней", en: "Daily streak", uk: "Серія днів", de: "Tagessträhne", fr: "série quotidienne", es: "racha diaria", pt: "sequência diária", tr: "günlük seri", zh: "每日连续", ja: "連続日数", it: "striscia giornaliera" },
+    "help.streak": { ru: "Заверши задачу дня, чтобы растить серию. Заморозка перематывает ровно один пропущенный день (покупается рядом с кнопкой задачи дня - цена на самой кнопке). Обычная игра и спринт не засчитываются. Каждые 7 дней серия платит бонус в кошелёк.", en: "Finish a Daily run to grow your streak. A freeze charge bridges ONE missed day (buy it next to the Daily button - the price is on the button). Normal and Sprint runs never count. Every 7 days the streak pays a wallet bonus.", uk: "Заверши завдання дня, щоб рости серію. Заморозка пропускає рівно один пропущений день (купівля поруч із кнопкою завдання дня - ціна на самій кнопці). Звичайна гра і спринт не зараховуються. Кожні 7 днів серія платить бонус у гаманець.", de: "Beende eine Tagesaufgabe, um deine Serie aufzubauen. Eine Freeze-Ladung überbrückt GENAU EINEN verpassten Tag (Kaufen neben der Schaltfläche für die Tagesaufgabe - der Preis steht auf der Schaltfläche). Normale Spiele und Sprints zählen nie. Alle 7 Tage zahlt die Serie einen Bonus in den Beutel.", fr: "Termine un défi du jour pour faire grandir ta série. Une recharge de gel comble EXACTEMENT UN jour manqué (à acheter à côté du bouton Défi du jour - le prix est sur le bouton). Les parties normales et les sprints ne comptent jamais. Tous les 7 jours, la série paie un bonus dans le portefeuille.", es: "Completa un reto diario para hacer crecer tu racha. Una carga de congelación puentea EXACTAMENTE UN día perdido (se compra junto al botón Reto diario - el precio está en el botón). Las partidas normales y los sprints nunca cuentan. Cada 7 días la racha paga un bono en el monedero.", pt: "Conclua um desafio diário para fazer sua sequência crescer. Uma carga de congelamento faz ponte a EXATAMENTE UM dia perdido (compre junto ao botão Desafio diário - o preço está no botão). Partidas normais e sprints nunca contam. A cada 7 dias a sequência paga um bônus na carteira.", tr: "Serinizi büyütmek için günlük görevi tamamlayın. Bir dondurma yükü TAM OLARAK BIR kaçırılan günü köprüler (Günlük görev düğmesinin yanında satın alın - fiyat düğmenin üzerinde). Normal oyunlar ve sprintler hiç sayılmaz. Her 7 günde seri cüzdana bir bonus öder.", zh: "完成每日挑战来增长你的连续记录。冰冻充能恰好桥接一个错过的日子（在每日挑战按钮旁购买——价格在按钮上）。普通对局和冲刺永不计数。每 7 天连续记录向钱包支付奖励。", ja: "デイリーを完了して連続日数を伸ばそう。フリーズ1回でちょうど1日分の欠席を埋める（デイリーボタンの隣で購入 - 価格はボタンに表示）。ノーマルとスプリントはカウントされない。7日ごとにウォレットへボーナス。", it: "Completa una sfida giornaliera per far crescere la tua striscia. Una carica di gelo fa da ponte a ESATTAMENTE UN giorno perso (si compra accanto al pulsante Sfida del giorno - il prezzo è sul pulsante). Partite normali e sprint non contano mai. Ogni 7 giorni la striscia paga un bonus nel portafoglio." },
+    "ov.streakBonus": { ru: "+{n} к бониту серии!", en: "+{n} streak bonus!", uk: "+{n} до бонусу серії!", de: "+{n} Serienbonus!", fr: "+{n} de bonus de série !", es: "+{n} ¡bono de racha!", pt: "+{n} bônus de sequência!", tr: "+{n} seri bonusu!", zh: "+{n} 连续奖励！", ja: "+{n} 連続ボーナス！", it: "+{n} bonus striscia!" },
+    "streak.persistWarn": { ru: "серия не сохраняется на этом устройстве", en: "streak not persisted on this device", uk: "серія не зберігається на цьому пристрої", de: "Serie wird auf diesem Gerät nicht gespeichert", fr: "série non conservée sur cet appareil", es: "racha no persistida en este dispositivo", pt: "sequência não persistida neste dispositivo", tr: "seri bu cihazda saklanmıyor", zh: "连续记录无法在此设备上保存", ja: "連続記録はこの端末に保存されません", it: "striscia non persistita su questo dispositivo" }
   };
   let langManual = null; // manual override: setLang() writes it + localStorage "zellLang"
   function matchLang(code) {
@@ -828,6 +860,9 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // settings hub: the gear (old "?" pill, id kept) and the overlay button both
     // carry SETTINGS wording now (owner wave 2026-12-06)
     const hbp = g("helpBtn"); if (hbp) hbp.title = t("settings.btnTitle");
+    // fix run 2026-12-06 (GEAR ARIA-LABEL): the markup shipped a hardcoded
+    // aria-label="Settings"; rebind it through t() next to the .title binding.
+    setA("helpBtn", "settings.btnTitle");
     setT("ovSprintBtn", "ov.sprint");
     setT("ovDailyBtn", "ov.daily");
     setT("ovHelpBtn", "settings.btn");
@@ -882,11 +917,16 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     const stc = g("ovStreakChip"); if (stc) stc.title = t("streak.title");
     const fb2 = g("ovFreezeBuy");
     if (fb2) { fb2.title = t("freeze.buy"); if (fb2.setAttribute) fb2.setAttribute("aria-label", t("freeze.buy")); }
+    // fix run 2026-12-06: the streak persistence warning line (fix 11)
+    setT("streakWarnOv", "streak.persistWarn");
     // settings panel sections (the old help sheet: same sections, new title)
     setT("helpTitle", "settings.title");
     setT("helpClose", "help.close");
     setT("helpModesT", "help.modesT");
     setT("helpModes", "help.modes");
+    // fix run 2026-12-06: the Daily streak section of the settings hub (fix 2)
+    setT("helpStreakT", "help.streakT");
+    setT("helpStreak", "help.streak");
     setT("helpSprintT", "help.sprintT");
     setT("helpSprint", "help.sprint");
     setT("helpDailyT", "help.dailyT");
@@ -932,12 +972,31 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   const helpSheetEl = document.getElementById("helpSheet");
   const helpBtnEl = document.getElementById("helpBtn");
   const helpCloseEl = document.getElementById("helpClose");
+  // fix run 2026-12-06 (SETTINGS HUB MUST PAUSE MID-RUN): a novice tapping the
+  // gear mid-run used to lose the run - the game kept falling behind the panel.
+  // The hub now pauses a live run itself and resumes it on close, but ONLY when
+  // it was the hub that paused (helpPausedByHub): a run the player paused
+  // themselves stays paused, and the pause can never double-fire.
+  let helpPausedByHub = false;
   function openHelp() {
     if (!helpSheetEl) return;
-    hideItemSheet(); // the two fixed panels never stack
+    // target mode cannot survive behind the panel: cancel FIRST (the existing
+    // cancel path restores the stock), then hide the sheet (the two fixed
+    // panels never stack).
+    if (itemTarget) { cancelItemTarget(); draw(); }
+    hideItemSheet();
+    if (running && !paused && !gameOver) { togglePause(); helpPausedByHub = true; }
     helpSheetEl.classList.remove("hidden");
   }
-  function closeHelp() { if (helpSheetEl) helpSheetEl.classList.add("hidden"); }
+  function closeHelp() {
+    if (helpSheetEl) helpSheetEl.classList.add("hidden");
+    // resume ONLY a run the hub paused itself; never a self-paused run, and
+    // never when the run already ended (or the player resumed under the panel).
+    if (helpPausedByHub) {
+      helpPausedByHub = false;
+      if (running && paused && !gameOver) togglePause();
+    }
+  }
   function toggleHelp() {
     if (helpSheetEl && helpSheetEl.classList.contains("hidden")) openHelp();
     else closeHelp();
@@ -1159,6 +1218,11 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (streakChipEl) streakChipEl.textContent = "🔥 " + streakCount +
       (streakFreezes > 0 ? "  ❄x" + streakFreezes : "");
     if (freezeBuyEl) freezeBuyEl.textContent = "❄ " + fmtPts(freezePrice());
+    // fix run 2026-12-06 (STREAK PERSISTENCE WARNING): the ledger had the same
+    // honesty flag as the wallet (streakPersistOk) but no UI warned - show the
+    // one-line warning under the streak row while storage is blocked (walletWarn
+    // pattern; text bound through t("streak.persistWarn") in applyI18n).
+    if (streakWarnOvEl) streakWarnOvEl.classList.toggle("hidden", streakPersistOk);
   }
   // grid hash for replay snapshots: FNV-1a over every cell (position-sensitive)
   function gridHash() {
@@ -2554,9 +2618,16 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       const best = dailyBestLoad();
       ovTitle.textContent = t("ov.dailyComplete");
       if (ovInfo) {
+        // fix run 2026-12-06: the streak readout and the milestone celebration
+        // ride the SAME line next to the existing freezeUsed append - a counted
+        // day shows the new streak (🔥 N, pictogram language of the chip) and a
+        // milestone crossing shows the t()-backed bonus (ov.streakBonus {n});
+        // the +bonus itself lands visibly through the wallet-chip bump (fix 6).
         ovInfo.textContent = t("ov.dailyShare", { date: dailyDate, score }) +
           (best != null ? " · " + t("ov.bestLower", { n: best }) : "") +
-          (streakRes.freezeUsed ? " · " + t("ov.freezeUsed") : "");
+          (streakRes.freezeUsed ? " · " + t("ov.freezeUsed") : "") +
+          (streakRes.counted ? " · 🔥 " + streakRes.count : "") +
+          (streakRes.milestone ? " · " + t("ov.streakBonus", { n: Math.max(0, Math.floor(Number(knob("streakBonus7"))) || 0) }) : "");
         ovInfo.classList.remove("hidden");
       }
     } else if (ovInfo) ovInfo.classList.add("hidden");
@@ -2804,7 +2875,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       // telegraph at this cell, and the drag path above keeps the telegraph on
       // the cursor live, so preview == outcome. A DRAG release (travel >= 10px)
       // only refreshes the telegraph - it never fires. Cancel stays the settled
-      // paths: rail re-tap, KeyZ/Esc (unchanged; no new cancel gestures).
+      // paths: rail re-tap (fix run 2026-12-06 made railTap itself cancel on a
+      // same-button re-tap), KeyZ/Esc (no new cancel gestures).
+      // fix run 2026-12-06 (AIM-FIRE PAUSE GUARD): mirror the running/paused/
+      // gameOver guard the touchstart sibling has - a stub-level tap dispatched
+      // while paused must NOT aim+fire (the real DOM only blocks it because the
+      // pause overlay covers the board; production must not NEED the overlay).
+      if (!running || paused || gameOver) return; // gs state already cleared above
       if (gs.travel < 10 && performance.now() - gs.t0 < 400) {
         const tc = gsPointCell(t);
         setItemCursor(tc.x, tc.y); // aim at the tapped cell, THEN fire there
@@ -2912,7 +2989,15 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // leaderboards - G1 and the separated boards untouched).
   let walletPaidThisRun = 0; // score points of THIS run already fed to the wallet
   let walletEarnCarry = 0;   // fractional earnMult<1 remainder carried between syncs
-  function walletEarnAdd(n) { walletPts += n; updateItemUI(); }
+  // fix run 2026-12-06 (WALLET CHIP BUMP): an earn is a LANDING - the chip pops
+  // with the same transform-only .bump the rail badges use (badgeBump is FX-
+  // gated: reduced-motion FX=0 stays silent; zero-scroll: transform only). This
+  // is also what makes the milestone bonus visibly land (fix 4).
+  function walletEarnAdd(n) {
+    walletPts += n;
+    updateItemUI();
+    if (n > 0 && walletChipEl) badgeBump(walletChipEl);
+  }
   // test hook, STAYS 1:1 (scenario 49/56, playtest P2 depend on it): pays the
   // given amount directly, immediately - NOT routed through the earnMult layer.
   function walletEarn(sc) {
@@ -3312,9 +3397,11 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // price is visible before the tap; one source: itemPrice via ITEM_COST)
     if (sheetBombLblEl) sheetBombLblEl.textContent = t("ov.bomb") + " " + stockB + " · " + fmtPts(ITEM_COST.bomb);
     if (sheetCutterLblEl) sheetCutterLblEl.textContent = t("ov.cutter") + " " + stockC + " · " + fmtPts(ITEM_COST.cutter);
-    if (loWalletEl) loWalletEl.textContent = t("ov.wallet") + " " + walletPts;
-    if (loBombLblEl) loBombLblEl.textContent = t("ov.bomb") + " " + loadoutB + "/" + ITEM_CAP.bomb + " · " + ITEM_COST.bomb;
-    if (loCutterLblEl) loCutterLblEl.textContent = t("ov.cutter") + " " + loadoutC + "/" + ITEM_CAP.cutter + " · " + ITEM_COST.cutter;
+    // fix run 2026-12-06 (FMTPTS ROUTING): the overlay loadout showed raw
+    // numbers while the chip/sheet compact - ONE source now: fmtPts.
+    if (loWalletEl) loWalletEl.textContent = t("ov.wallet") + " " + fmtPts(walletPts);
+    if (loBombLblEl) loBombLblEl.textContent = t("ov.bomb") + " " + loadoutB + "/" + ITEM_CAP.bomb + " · " + fmtPts(ITEM_COST.bomb);
+    if (loCutterLblEl) loCutterLblEl.textContent = t("ov.cutter") + " " + loadoutC + "/" + ITEM_CAP.cutter + " · " + fmtPts(ITEM_COST.cutter);
     // chip + badges track earn/buy/spend through this ONE update path
     if (walletChipEl) walletChipEl.textContent = "◆ " + fmtPts(walletPts);
     if (railBombCountEl) railBombCountEl.textContent = String(stockB);
@@ -3385,8 +3472,14 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // invariant «бонусы не должны открывать меню» - the old sheet detour is gone;
   // the live price tag on the button already shows the cost before the tap).
   // Cap reached: the existing refusal (deny flash) - a quick-buy never over-sells (G4).
-  // Stock > 0: unchanged (target mode; useItem owns the re-tap path).
+  // Stock > 0 (no target): plain useItem path. Re-tap of the SAME rail button
+  // WHILE its target mode is live CANCELS it (fix run 2026-12-06): the old code
+  // fell through to useItem, which bails on itemTarget - with stock 0 the
+  // quick-buy branch rolled back with a deny flash, so the novice saw red and
+  // thought it was broken even though a comment claimed "cancel = rail re-tap".
+  // Tapping the OTHER button while in target mode keeps the existing behavior.
   function railTap(kind) {
+    if (itemTarget === kind) { cancelItemTarget(); draw(); return; } // re-tap cancels + restores stock
     const have = kind === "bomb" ? stockB : stockC;
     if (have > 0) {
       if (useItem(kind)) { hideItemSheet(); draw(); }
@@ -3421,6 +3514,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // a deny-flash on the button itself (buyFreeze -> flashDeny).
   const streakChipEl = document.getElementById("ovStreakChip");
   const freezeBuyEl = document.getElementById("ovFreezeBuy");
+  // fix run 2026-12-06: the streak persistence warning line (fix 11)
+  const streakWarnOvEl = document.getElementById("streakWarnOv");
   if (freezeBuyEl) freezeBuyEl.addEventListener("click", () => buyFreeze());
 
   grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
@@ -3486,7 +3581,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     return snapshot();
   }
 
-  window.__tetris = { get state() { return { grid, cur, autoMode, slideMode, score, lines, level, anim, running, gameOver,
+  // fix run 2026-12-06 (disclosed hook addition): `paused` joins the state
+  // snapshot so the hub-pause scenarios can assert it directly instead of
+  // inferring it from overlay visibility. Additive - no existing field changed.
+  window.__tetris = { get state() { return { grid, cur, autoMode, slideMode, score, lines, level, anim, running, gameOver, paused,
     sprintMode, sprintGoal, sprintDone, dailyMode, dailyDate,
     sprintMs: sprintDone ? sprintFinalMs : (sprintMode ? performance.now() - sprintT0 : 0) }; }, start, move, hardDrop, toggleAuto, toggleSlide, toggleAssist, best: () => curBest(),
     // feature-B test surface: sprint goal + local best, haptic counters, theme mapping
