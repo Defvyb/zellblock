@@ -17,7 +17,11 @@
     color: var(--text); font-family: "Segoe UI", system-ui, sans-serif;
     user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
     display: flex; flex-direction: column;
-    padding: calc(6px + env(safe-area-inset-top)) 8px calc(6px + env(safe-area-inset-bottom));
+    /* safe-area audit: body is the ONE element that pads for insets - top/bottom
+       already were; left/right are added here only (landscape notches, where the
+       insets are non-zero). Header and touch bar inherit body padding and add
+       NOTHING of their own, so no element double-pads and zero-scroll holds. */
+    padding: calc(6px + env(safe-area-inset-top)) calc(8px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));
     gap: 8px;
   }
   header {
@@ -57,6 +61,8 @@
     background: var(--accent); color: #06281f; border: 0; border-radius: 10px;
     padding: 12px 30px; font-size: 16px; font-weight: 700; cursor: pointer;
   }
+  .overlay button.secondary { background: var(--panel); color: var(--text); border: 1px solid var(--line); }
+  .overlay .info { color: var(--dim); font-size: 13px; }
   .hidden { display: none !important; }
   .touch { flex: none; display: none; gap: 8px; justify-content: center; max-width: 560px; width: 100%; margin: 0 auto; }
   body.touchdev .touch { display: flex; }
@@ -83,7 +89,9 @@
     <canvas id="board" width="300" height="600"></canvas>
     <div id="overlay" class="overlay">
       <h2 id="ovTitle">TETRIS</h2>
+      <p id="ovInfo" class="info hidden"></p>
       <button id="ovBtn">Play</button>
+      <button id="ovSprintBtn" class="secondary">Sprint 40L</button>
     </div>
   </div>
 </main>
@@ -276,6 +284,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   const ovBtn = document.getElementById("ovBtn");
   const autoBtn = document.getElementById("autoBtn");
   const slideBtn = document.getElementById("slideBtn");
+  const ovInfo = document.getElementById("ovInfo");
+  const ovSprintBtn = document.getElementById("ovSprintBtn");
   const boardbox = document.querySelector("main");
   let boardQ = 1;
 
@@ -290,6 +300,18 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   let autoMode = false, slideMode = false, anim = null, tween = null, pendingLock = null, manualRot = false;
   // last successful rotation (opens the T-spin window); cleared by move/softDrop
   let rotFlag = false;
+  // ---- feature B: Sprint 40L goal mode, guarded haptics, themeParams mapping ----
+  // Sprint: goal mode next to the normal game; the timer reads the GAME clock
+  // (the same performance.now() the loop and the glide use - never Date.now()).
+  let sprintMode = false, sprintGoal = 40, sprintT0 = 0, sprintFinalMs = 0, sprintDone = false;
+  // Haptics: no toggle pill (layout frozen) - on by default, never per-move.
+  // hapticDbg is the test-surface counter snapshot behind __tetris.hapticsDbg().
+  let hapticsOn = true;
+  const hapticDbg = { lock: 0, clear: 0, tetris: 0, gameOver: 0 };
+  // themeParams: mapped ONCE at init into JS variables that draw() reads directly
+  // (no per-frame getComputedStyle). Absent themeParams (plain browser) leaves the
+  // hardcoded colors untouched - a no-op.
+  const themeState = { boardBg: "#0a0d1a", accent: "#5eead4", accentBand: "rgba(94,234,212,.13)", source: "default" };
   const miniDpr = Math.min(window.devicePixelRatio || 1, 3);
 
   function fitMini() {
@@ -568,6 +590,9 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       grid.splice(y, 1); grid.unshift(Array(COLS).fill(null));
     });
     lines += anim.n;
+    // Sprint goal check on the game clock: crossing the goal ends the run with
+    // time + local best on the finish overlay (presentation and mode surface only)
+    if (sprintMode && !sprintDone && lines >= sprintGoal) finishSprint();
     // ---- scoring depth (manual play only; anim.depth was captured at lock time).
     // The classic table [0,100,300,500,800][n] * (level+1) stays the floor for
     // every clear, AUTO included; depth bonuses never fire while autoMode is on.
@@ -721,6 +746,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     }));
     const full = [];
     for (let y = 0; y < ROWS; y++) if (grid[y].every(v => v)) full.push(y);
+    // haptics: the lock beat fires on every commit; a clear adds the medium beat
+    // (tetris = heavy). NEVER per-move: move()/softDrop() never call fireHaptic.
+    fireHaptic("lock");
+    if (full.length) fireHaptic(full.length === 4 ? "tetris" : "clear");
     // combo streak: consecutive CLEARING locks in manual play; any other lock
     // (non-clearing, or depth-agnostic AUTO play) resets the chain
     if (full.length && !autoMode) comboStreak++;
@@ -787,6 +816,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   function draw() {
     bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
     bctx.clearRect(0, 0, COLS * CELL, ROWS * CELL);
+    // themeParams mapping: the board background is a JS variable read here once
+    // per frame (mapped at init, no getComputedStyle); default = the CSS color.
+    bctx.fillStyle = themeState.boardBg;
+    bctx.fillRect(0, 0, COLS * CELL, ROWS * CELL);
     const tNow = performance.now();
     // CRT bookends: power-on expands the board from the midline over 260ms
     // (easeOutBack, 1.03 overshoot) with a fading 2px white line; game over
@@ -1008,7 +1041,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
         }));
         // rows the committed placement would clear: preview of the real outcome
         if (gb.clears && gb.clears.length) {
-          bctx.fillStyle = "rgba(94,234,212,.13)";
+          bctx.fillStyle = themeState.accentBand; // accent var source (themeParams-mapped at init)
           gb.clears.forEach(y => bctx.fillRect(0, y * CELL, COLS * CELL, CELL - 1));
         }
       } else {
@@ -1232,6 +1265,17 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
         bctx.globalAlpha = 1;
       }
     }
+    // Sprint readout (presentation only, canvas text - no header/pill changes):
+    // remaining lines and elapsed time on the game clock.
+    if (sprintMode) {
+      bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0); // cancel any shake/punch offset
+      bctx.font = "bold 12px 'Segoe UI', system-ui, sans-serif";
+      bctx.textAlign = "left";
+      bctx.fillStyle = "#ffffff";
+      const left = Math.max(0, sprintGoal - lines);
+      const ms = sprintDone ? sprintFinalMs : performance.now() - sprintT0;
+      bctx.fillText(left + " LEFT   " + (ms / 1000).toFixed(1) + "s", 6, 14);
+    }
     hctx.setTransform(miniDpr, 0, 0, miniDpr, 0, 0);
     drawMini(hctx, holdCv, holdType, 34, 34);
     nctx.setTransform(miniDpr, 0, 0, miniDpr, 0, 0);
@@ -1318,6 +1362,89 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     }
     draw();
   }
+  // ---- feature B helpers: haptics, themeParams, sprint (function declarations
+  // hoist, so the lock/clear/draw call sites below can reference them freely) ----
+  // Haptics: Telegram.WebApp.HapticFeedback behind optional chaining AND a
+  // version guard (isVersionAtLeast('6.1') when the SDK provides it). On by
+  // default - no toggle pill (layout frozen). NEVER called per-move.
+  function fireHaptic(kind) {
+    if (!hapticsOn) return;
+    hapticDbg[kind] = (hapticDbg[kind] || 0) + 1;
+    const wa = window.Telegram && window.Telegram.WebApp;
+    if (!wa) return;
+    if (typeof wa.isVersionAtLeast === "function" && !wa.isVersionAtLeast("6.1")) return;
+    const hf = wa.HapticFeedback;
+    if (!hf) return;
+    if (kind === "gameOver") hf.notificationOccurred?.("warning");
+    else if (kind === "tetris") hf.impactHaptic?.("heavy");
+    else if (kind === "clear") hf.impactHaptic?.("medium");
+    else if (kind === "lock") hf.impactHaptic?.("light");
+  }
+  function hapticsDbgSnap() { return Object.assign({}, hapticDbg); }
+  // themeParams mapping: secondary_bg_color -> board background var,
+  // accent_color (fallback button_color) -> accent var (pill + ghost band source).
+  // Applied once at init; draw() reads the JS variables, never the DOM per frame.
+  function hexToRgba(hex, a) {
+    if (typeof hex !== "string") return null;
+    const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+    if (!m) return null;
+    const n = parseInt(m[1], 16);
+    return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," + (n & 255) + "," + a + ")";
+  }
+  function applyThemeParams(tp) {
+    if (!tp) return; // plain browser: keep the hardcoded colors - no-op
+    let changed = false;
+    if (tp.secondary_bg_color) { themeState.boardBg = tp.secondary_bg_color; changed = true; }
+    const acc = tp.accent_color || tp.button_color;
+    if (acc) {
+      themeState.accent = acc;
+      const band = hexToRgba(acc, ".13");
+      if (band) themeState.accentBand = band;
+      changed = true;
+    }
+    if (!changed) return;
+    themeState.source = "themeParams";
+    if (boardCv && boardCv.style) boardCv.style.background = themeState.boardBg;
+    const root = typeof document !== "undefined" && document.documentElement;
+    if (root && root.style && root.style.setProperty) root.style.setProperty("--accent", themeState.accent);
+  }
+  function themeDbgSnap() { return Object.assign({}, themeState); }
+  // Sprint local best: localStorage guarded with try/catch (private mode, quota)
+  function bestSprintLoad() {
+    try {
+      const v = localStorage.getItem("bestSprint40");
+      if (v == null) return null;
+      const n = Number(v);
+      return isFinite(n) && n > 0 ? n : null;
+    } catch (e) { return null; }
+  }
+  function bestSprintSave(ms) {
+    try {
+      const b = bestSprintLoad();
+      if (b == null || ms < b) localStorage.setItem("bestSprint40", String(ms));
+    } catch (e) { /* guarded: the best time is a nicety, never fatal */ }
+  }
+  function startSprint(nLines) {
+    const n = Math.max(1, Math.floor(nLines) || 40);
+    start(); // normal game, then re-arm the goal on top of the fresh board
+    sprintMode = true; sprintGoal = n; sprintDone = false; sprintFinalMs = 0;
+    sprintT0 = performance.now(); // GAME clock - same source as the loop and the glide
+  }
+  function finishSprint() {
+    sprintDone = true;
+    sprintFinalMs = performance.now() - sprintT0;
+    bestSprintSave(sprintFinalMs);
+    running = false; // drop the rAF chain like endGame, but without the top-out bookends
+    const best = bestSprintLoad();
+    ovTitle.textContent = "SPRINT COMPLETE";
+    if (ovInfo) {
+      ovInfo.textContent = (sprintFinalMs / 1000).toFixed(2) + "s" +
+        (best != null ? "   BEST " + (best / 1000).toFixed(2) + "s" : "");
+      ovInfo.classList.remove("hidden");
+    }
+    ovBtn.textContent = "Sprint again";
+    overlay.classList.remove("hidden");
+  }
   function start() {
     grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
     bag = []; queue = [];
@@ -1326,6 +1453,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     holdType = null; canHold = true; anim = null; pendingLock = null;
     gameOver = false; paused = false;
     comboStreak = 0; b2bStreak = 0; tspinCount = 0; pcCount = 0; rotFlag = false;
+    sprintMode = false; sprintDone = false; sprintFinalMs = 0; // a plain start() leaves goal mode
     fxReset(); // presentation-only hygiene: every fx struct starts empty on a new game
     if (FX) { // CRT power-on bookend + ambient hue anchored to level 1
       fx.bootAt = performance.now();
@@ -1336,6 +1464,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     spawn();
     updateHud();
     overlay.classList.add("hidden");
+    if (ovInfo) ovInfo.classList.add("hidden");
     running = true;
     lastTime = performance.now();
     if (!raf) raf = requestAnimationFrame(loop);
@@ -1352,6 +1481,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   }
   function endGame() {
     gameOver = true; running = false;
+    fireHaptic("gameOver"); // notificationOccurred('warning'); guarded, never per-move
     if (FX) {
       fx.overAt = performance.now();
       fx.dbg.collapse++;
@@ -1359,6 +1489,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     }
     ovTitle.textContent = "GAME OVER";
     ovBtn.textContent = "Play again";
+    if (ovInfo) ovInfo.classList.add("hidden");
     overlay.classList.remove("hidden");
   }
   function togglePause() {
@@ -1431,8 +1562,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
 
   ovBtn.addEventListener("click", () => {
     if (paused && !gameOver) togglePause();
+    else if (sprintMode && sprintDone) startSprint(sprintGoal); // finish overlay: replay the same goal
     else start();
   });
+  if (ovSprintBtn) ovSprintBtn.addEventListener("click", () => startSprint(40));
   autoBtn.addEventListener("click", toggleAuto);
   slideBtn.addEventListener("click", toggleSlide);
 
@@ -1516,9 +1649,18 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
 
   grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
   cur = null; bag = []; queue = [];
+  // themeParams are read ONCE at init: mapped into themeState (JS variables that
+  // draw() reads). Absent in a plain browser -> applyThemeParams is a no-op and
+  // the hardcoded colors stay.
+  applyThemeParams(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.themeParams);
   fit();
   draw();
-  window.__tetris = { get state() { return { grid, cur, autoMode, slideMode, score, lines, level, anim, running, gameOver }; }, start, move, hardDrop, toggleAuto, toggleSlide, best: () => curBest(),
+  window.__tetris = { get state() { return { grid, cur, autoMode, slideMode, score, lines, level, anim, running, gameOver,
+    sprintMode, sprintGoal, sprintDone,
+    sprintMs: sprintDone ? sprintFinalMs : (sprintMode ? performance.now() - sprintT0 : 0) }; }, start, move, hardDrop, toggleAuto, toggleSlide, best: () => curBest(),
+    // feature-B test surface: sprint goal + local best, haptic counters, theme mapping
+    startSprint, bestSprint: bestSprintLoad, hapticsDbg: hapticsDbgSnap, themeDbg: themeDbgSnap,
+    applyTheme: () => applyThemeParams(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.themeParams),
     force: (t) => { cur = makePiece(t); manualRot = false; rotFlag = false; tween = null; pendingLock = null; bestDirty = true; },
     // test-only: jump the level without clearing 10 lines (drop-points and
     // level-multiplier scenarios); mirrors the level-up path's dropInterval math
