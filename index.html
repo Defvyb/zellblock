@@ -174,6 +174,63 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   };
   const TYPES = Object.keys(SHAPES);
 
+  // ---- AUTO-BALANCE V1: knob registry --------------------------------------
+  // One frozen table of EVERY live balance lever: placement weights, slide
+  // drift penalty, rotation-adoption threshold, drop-interval cadence, combo /
+  // B2B multipliers, and the item costs/caps. The defaults are today's
+  // production constants EXACTLY - this is a value-neutral refactor plus a
+  // measurement layer (sim.js / tune.js read and perturb through here).
+  // Every consumer reads the table via knob(name): no literal duplication of
+  // these constants anywhere else in the game code.
+  const KNOBS = Object.freeze({
+    wClear: 5,          // scorePlacement: per cleared row
+    wAgg: 0.51,         // scorePlacement: per aggregate-height cell
+    wHoles: 0.42,       // scorePlacement: per hole
+    wBump: 0.18,        // scorePlacement: per bumpiness unit
+    driftPen: 0.5,      // slide search: per column of lateral travel from the anchor
+    rotAdopt: 3,        // slide + column search: score handicap against the spawn rotation
+    dropStart: 800,     // gravity cadence: level-1 interval (ms)
+    dropPerLevel: 70,   // gravity cadence: ms shaved per level
+    dropFloor: 80,      // gravity cadence: fastest interval (ms)
+    combo: 50,          // SCORE.combo: * comboCount * (level+1)
+    b2bMult: 1.5,       // SCORE.b2bMult: consecutive difficult clears
+    itemBombCost: 1500, // earned-point wallet price per bomb
+    itemCutterCost: 4000, // earned-point wallet price per cutter
+    itemBombCap: 3,     // hard in-run stock cap (G4)
+    itemCutterCap: 1,   // hard in-run stock cap (G4)
+  });
+  // Declared perturbation bounds: the tuner (tune.js) stays inside these; the
+  // registry itself only declares them, it never enforces them at runtime.
+  const KNOB_BOUNDS = Object.freeze({
+    wClear: [0, 20], wAgg: [0, 2], wHoles: [0, 2], wBump: [0, 2],
+    driftPen: [0, 3], rotAdopt: [0, 10],
+    dropStart: [200, 1500], dropPerLevel: [0, 200], dropFloor: [40, 400],
+    combo: [0, 200], b2bMult: [1, 3],
+    itemBombCost: [500, 5000], itemCutterCost: [1000, 10000],
+    itemBombCap: [1, 5], itemCutterCap: [1, 3],
+  });
+  // Live state: session-scoped overrides for tests/sims. Production never
+  // writes here: defaults === KNOBS until __tetris.tune() says otherwise.
+  let knobState = Object.assign({}, KNOBS);
+  function knob(name) { return knobState[name]; }
+  // Gravity cadence, single source for level-up / setLevel / start().
+  function dropCadence(lv) {
+    return Math.max(knob("dropFloor"), knob("dropStart") - (lv - 1) * knob("dropPerLevel"));
+  }
+  function tuneApply(ov) {
+    const applied = [], ignored = [];
+    if (ov && typeof ov === "object") {
+      for (const k of Object.keys(ov)) {
+        if (!(k in KNOBS)) { ignored.push(k); continue; }
+        const v = Number(ov[k]);
+        if (!isFinite(v)) { ignored.push(k); continue; }
+        knobState[k] = v; applied.push(k);
+      }
+    }
+    return { applied, ignored, knobs: Object.assign({}, knobState) };
+  }
+  function tuneResetAll() { knobState = Object.assign({}, KNOBS); return Object.assign({}, knobState); }
+
   // ---- canonical scoring table: the single source of truth for every scoring
   // constant. finishClear/softDrop/hardDrop read from here - no literal
   // duplication left in the scoring paths. Values are the settled 2026-12-06
@@ -182,8 +239,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     clear: Object.freeze([0, 100, 300, 500, 800]),        // [0,100,300,500,800][n] * (level+1)
     tspin: Object.freeze([0, 800, 1200, 1600, 0]),        // single/double/triple * (level+1)
     perfectClear: Object.freeze([0, 800, 1200, 1800, 2000]), // by n * (level+1)
-    combo: 50,                                            // * comboCount * (level+1)
-    b2bMult: 1.5,                                         // x1.5 on consecutive difficult clears
+    // combo / B2B live in the knob registry: getters keep the table the single
+    // read surface while __tetris.tune() overrides stay visible through it.
+    get combo() { return knob("combo"); },                // * comboCount * (level+1)
+    get b2bMult() { return knob("b2bMult"); },            // x1.5 on consecutive difficult clears
     softDropPoint: 1,                                     // per cell, FLAT (no level multiplier)
     hardDropPoint: 2,                                     // per cell, FLAT (no level multiplier)
     levelLines: 10,                                       // level up every 10 lines
@@ -574,9 +633,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       for (let y = ROWS - h; y < ROWS; y++) if (!g[y][x]) holes++;
     }
     for (let x = 0; x < COLS - 1; x++) bump += Math.abs(hs[x] - hs[x + 1]);
-    // w_clear demoted from 14: a clear must stay beatable by stack shape, or the
-    // assist always routes to any clear (measured: margins +20..+27 vs deltas ~7)
-    return 5 * cleared - 0.51 * agg - 0.42 * holes - 0.18 * bump;
+    // Weights come from the knob registry (defaults are the settled constants;
+    // w_clear was demoted from 14: a clear must stay beatable by stack shape,
+    // or the assist always routes to any clear - measured: margins +20..+27 vs ~7)
+    return knob("wClear") * cleared - knob("wAgg") * agg - knob("wHoles") * holes - knob("wBump") * bump;
   }
   // Interactive placement search: for the player's current column, evaluate each
   // orientation as a straight drop from above (gravity only - no lateral slides
@@ -625,8 +685,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
         // drift penalty: the slide assist must not reward lateral travel for its
         // own sake (assist, not autopilot) - on a featureless board the anchor
         // column wins and the |dx| tie-breaks never even have to fight bumpiness.
-        const sc = scorePlacement(m, px, py) - (sameM(m, cur.baseM) ? 0 : 3)
-                 - 0.5 * Math.abs(px - anchor);
+        const sc = scorePlacement(m, px, py) - (sameM(m, cur.baseM) ? 0 : knob("rotAdopt"))
+                 - knob("driftPen") * Math.abs(px - anchor);
         if (wins(sc, k, py, px)) best = { sc, m, x: px, y: py, k };
       };
       for (let dx = -4; dx <= 4; dx++) {
@@ -667,7 +727,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
         if (m.some((row, ry) => row.some((v, rx) => v && y + ry < 0))) continue;
         // rotation-adoption threshold: an orientation other than the spawn matrix
         // wins the hovered spot only if it is genuinely better (no phantom swaps)
-        const sc = scorePlacement(m, cur.x, y) - (sameM(m, cur.baseM) ? 0 : 3);
+        const sc = scorePlacement(m, cur.x, y) - (sameM(m, cur.baseM) ? 0 : knob("rotAdopt"));
         if (wins(sc, k, y, cur.x)) best = { sc, m, x: cur.x, y, k };
       }
     }
@@ -787,7 +847,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (sprintMode && !sprintDone && lines >= sprintGoal) finishSprint();
     const nl = Math.floor(lines / SCORE.levelLines) + 1;
     if (nl > level) {
-      level = nl; dropInterval = Math.max(80, 800 - (level - 1) * 70);
+      level = nl; dropInterval = dropCadence(level);
       if (FX) {
         fx.levelFxAt = performance.now() + 150; fx.levelNum = nl; // banner staggered past the clear flash/popup
         // level-driven palette shift: lerp the ambient hue toward (level*137)%360 over 800ms
@@ -1641,7 +1701,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
     bag = []; queue = [];
     for (let i = 0; i < 3; i++) queue.push(takeFromBag());
-    score = 0; lines = 0; level = 1; dropInterval = 800; dropTimer = 0;
+    score = 0; lines = 0; level = 1; dropInterval = knob("dropStart"); dropTimer = 0;
     holdType = null; canHold = true; anim = null; pendingLock = null;
     gameOver = false; paused = false;
     comboStreak = 0; b2bStreak = 0; tspinCount = 0; pcCount = 0; rotFlag = false;
@@ -1908,8 +1968,9 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // later (settled mechanics-research decision).
   // Loadout: pre-run purchases (overlay rows, same pattern as the Sprint/Daily
   // buttons). start() moves the loadout into the run's stock and zeroes it.
-  // In-run stock caps are HARD: bombs <=3, cutters <=1 (G4). Costs are the v1
-  // tuning values - bomb 1500 / cutter 4000, so hoard-vs-spend is a real choice.
+  // In-run stock caps are HARD (G4): bombs <=3, cutters <=1. Costs and caps are
+  // knob-registry values (itemBombCost/itemCutterCost/itemBombCap/itemCutterCap)
+  // - defaults keep the v1 tuning values, so hoard-vs-spend stays a real choice.
   // Effects are BOARD-STATE ONLY (G1): removals never score and never move the
   // combo/b2b/tspin counters. After a removal the touched columns compact
   // (gravity) - that is the ONLY way a removal can complete a line: bomb-
@@ -1919,8 +1980,17 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // gravity freezes while the cursor is up (documented v1 choice).
   // Telegraphing is mandatory (G3-style): entering target mode draws the teal
   // clear-band preview of EXACTLY the cells the item will affect.
-  const ITEM_COST = Object.freeze({ bomb: 1500, cutter: 4000 });
-  const ITEM_CAP = Object.freeze({ bomb: 3, cutter: 1 });
+  // Costs/caps live in the knob registry (itemBombCost/itemCutterCost/
+  // itemBombCap/itemCutterCap): getters keep these tables the single read
+  // surface while __tetris.tune() overrides stay visible through them.
+  const ITEM_COST = Object.freeze({
+    get bomb() { return knob("itemBombCost"); },
+    get cutter() { return knob("itemCutterCost"); },
+  });
+  const ITEM_CAP = Object.freeze({
+    get bomb() { return knob("itemBombCap"); },
+    get cutter() { return knob("itemCutterCap"); },
+  });
   const WALLET_KEY = "zellPoints";
   let walletPts = 0;
   let loadoutB = 0, loadoutC = 0; // pre-run purchases (overlay)
@@ -2196,7 +2266,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     force: (t) => { cur = makePiece(t); manualRot = false; rotFlag = false; tween = null; pendingLock = null; bestDirty = true; },
     // test-only: jump the level without clearing 10 lines (drop-points and
     // level-multiplier scenarios); mirrors the level-up path's dropInterval math
-    setLevel: (n) => { level = Math.max(1, Math.floor(n) || 1); dropInterval = Math.max(80, 800 - (level - 1) * 70); updateHud(); },
+    setLevel: (n) => { level = Math.max(1, Math.floor(n) || 1); dropInterval = dropCadence(level); updateHud(); },
     // scoring-depth counters for assertions: combo = current combo count
     // (consecutive clearing locks - 1), b2b = current difficult-clear streak,
     // tspin/pc = lifetime scored T-spins / Perfect Clears (manual play only)
@@ -2213,6 +2283,15 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     snapshot,
     queueDbg: () => ({ queue: queue.slice(), bag: bag.slice() }),
     scoreTable: () => SCORE,
+    // AUTO-BALANCE V1 test surface: knob registry. tune(overrides) applies
+    // session-scoped overrides (tests/sims only - unknown or non-finite keys
+    // are reported in `ignored`, never thrown); tuneReset() restores the
+    // production defaults; knobs() snapshots the live state; knobMeta() exposes
+    // the frozen defaults + declared perturbation bounds to the tuner.
+    tune: tuneApply,
+    tuneReset: tuneResetAll,
+    knobs: () => Object.assign({}, knobState),
+    knobMeta: () => ({ defaults: Object.assign({}, KNOBS), bounds: Object.assign({}, KNOB_BOUNDS) }),
     startDaily,
     dailySeed: () => dailySeedFor(dailyDateString()),
     dailyDateStr: dailyDateString,
