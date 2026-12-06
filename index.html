@@ -32,12 +32,32 @@
     background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
     padding: 5px 10px; text-align: center; min-width: 58px;
   }
-  .stat .lbl { display: block; font-size: 8px; letter-spacing: 1.5px; color: var(--dim); }
+  /* quieter labels (owner wave 2026-12-06: «меньше текста»): small, muted,
+  uppercase - the VALUES stay dominant */
+  .stat .lbl { display: block; font-size: 8px; letter-spacing: 1.5px; color: var(--dim); text-transform: uppercase; }
   .stat .val { display: block; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; transition: transform .16s ease-out; } /* display:block so the transform pulse applies (.stat is text-align:center) */
   .stat.pulse .val { transform: scale(1.15); } /* transform-only pill pulse: no layout shift, zero-scroll invariant holds */
-  #next { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; flex: 1; min-width: 0; max-width: 150px; height: 34px; }
+  /* NEXT audit (owner: «следующая фигура сверху - не должно корраптится»): the
+  old min-width:0 let the flex canvas squeeze to a sliver on tight headers -
+  the bitmap then scaled into a corrupted strip. A real floor keeps every slot
+  readable, and the draw-side per-slot clamp (fitMini/draw) keeps pieces inside
+  their slots even at that floor. */
+  #next { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; flex: 1; min-width: 84px; max-width: 150px; height: 34px; }
   /* header cannot shrink below this otherwise; hide NEXT on narrow phones so AUTO stays reachable */
   @media (max-width: 430px) { #next { display: none; } }
+  /* HEADER AUDIT (owner wave 2026-12-06): at 360px wallet chip + ASSIST + gear
+  + stats must fit with NO dead space. The compaction applies wherever the
+  header can be narrow (<=560px = the header's own max-width): tighter gaps,
+  smaller stat pills, compact ASSIST/wallet/gear. Padding/gap-only: nothing
+  wraps, the row stays ONE line (zero-scroll invariant). */
+  @media (max-width: 560px) {
+    header { gap: 6px; }
+    .stat { min-width: 44px; padding: 5px 6px; }
+    .stat .val { font-size: 13px; }
+    #assistBtn { padding: 8px 8px; }
+    #walletChip { padding: 8px 6px; letter-spacing: 0; }
+    .help-pill { width: 32px; padding: 7px 0; }
+  }
   /* the merged ASSIST pill is one button: the old two-pill <=380px tightening is gone (zero-scroll invariant holds) */
   #holdCv { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; width: 34px; height: 34px; }
   .pill {
@@ -72,7 +92,20 @@
     cursor: pointer; touch-action: manipulation;
     transition: transform .08s ease-out;
   }
-  .touch button:active { background: var(--line); transform: scale(0.94); } /* transform-only press scale: the frozen bar never resizes or reflows */
+  /* COLORFUL PICTOGRAMS (owner wave 2026-12-06: «красочные ... пиктограммы»):
+  per-family gradients - movement = cool blue, drop/confirm = accent teal,
+  items = warm ember/amber. Glyphs unchanged, every target stays >=40px (the
+  58px row, flex widths), press feedback is transform+filter ONLY: the frozen
+  bar never resizes or reflows (zero-scroll), nothing lands over the board. */
+  #tbLeft, #tbRight, #tbSoft {
+    background: linear-gradient(165deg, #2e4f96, #1c2f60 55%, #172449);
+    border-color: #40609f; color: #d4e2ff;
+  }
+  #tbRot, #tbDrop {
+    background: linear-gradient(165deg, #17b39c, #0e7a6b 55%, #0b5b50);
+    border-color: #2fd4bb; color: #04241c;
+  }
+  .touch button:active { transform: scale(0.94); filter: brightness(1.35); } /* transform+filter press: never resizes or reflows */
   /* ---- ITEMS V1: pre-run loadout rows (inside the existing overlay) and the
   in-run bottom sheet. The sheet is position:fixed - an overlay PANEL over the
   touch bar; it never enters the document flow, so the zero-scroll invariant
@@ -93,12 +126,23 @@
   .sheet-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .sheet-row span { color: var(--text); font-size: 12px; letter-spacing: 1px; font-weight: 700; }
   .sheet-hint { color: var(--dim); font-size: 10px; letter-spacing: .5px; }
-  /* ---- HELP SHEET + "?" PILL (owner request 2026-12-06). Same fixed-panel
-  pattern as the item sheet: the sheet is position:fixed (via .sheet) and the
-  PANEL scrolls internally (.help-body overflow-y:auto) - the body keeps
-  overflow:hidden, so the zero-scroll invariant holds. The header pill is
-  icon-sized so the <=430px header still fits. */
+  /* ---- SETTINGS PANEL + header gear (owner wave 2026-12-06; the old help
+  sheet + "?" pill, repurposed). Same fixed-panel pattern as the item sheet:
+  the panel is position:fixed (via .sheet) and it scrolls internally
+  (.help-body overflow-y:auto) - the body keeps overflow:hidden, so the
+  zero-scroll invariant holds. The header gear is icon-sized so the narrow
+  header still fits. */
   .help-pill { flex: none; padding: 8px 0; width: 36px; text-align: center; font-size: 13px; }
+  /* SETTINGS gear (old "?" pill, id helpBtn repurposed): pictogram-only button,
+  accent-tinted gear, no text word (owner: «меньше текста ... пиктограммы») */
+  .settings-pill { color: var(--accent); }
+  .settings-pill svg { display: block; margin: 0 auto; }
+  /* pictograms on the word-label sheet buttons (owner: «пиктограммы красивые»):
+  CSS-only ::before glyphs - textContent pins and i18n bindings stay untouched */
+  #sheetBombUse::before { content: "💣 "; }
+  #sheetCutterUse::before { content: "✂ "; }
+  #loBombBuy::before { content: "💣 "; }
+  #loCutterBuy::before { content: "✂ "; }
   .help-sheet { z-index: 45; }
   .help-body {
     overflow-y: auto; max-height: 52vh; -webkit-overflow-scrolling: touch;
@@ -138,9 +182,23 @@
     background: var(--panel); color: var(--text); border: 1px solid var(--line);
     font-size: 18px; line-height: 1; cursor: pointer; touch-action: manipulation; opacity: .8;
   }
-  .rail-btn:active { opacity: 1; }
-  /* deny flash: a refused item press (empty board) lights the button red briefly */
+  /* items = warm family (owner wave 2026-12-06): bomb = ember, cutter = amber.
+  Badge/price-tag overlays are absolutely positioned and keep their own
+  contrast, so readability is unchanged. */
+  #railBomb {
+    background: linear-gradient(165deg, #c2571f, #8a3a14 55%, #5f2810);
+    border-color: #e0763a; color: #ffe4d1;
+  }
+  #railCutter {
+    background: linear-gradient(165deg, #b98a1c, #856114 55%, #5c430e);
+    border-color: #d9ab33; color: #fff3d1;
+  }
+  .rail-btn:active { opacity: 1; transform: scale(0.95); filter: brightness(1.3); }
+  /* deny flash: a refused item press (empty board / no funds) lights the button
+  red briefly. The id-specific warm gradients outrank .rail-btn.deny on
+  specificity, so the deny state repeats the border at id level. */
   .rail-btn.deny { border-color: #ff5470; box-shadow: 0 0 0 2px rgba(255, 84, 112, .55); opacity: 1; }
+  #railBomb.deny, #railCutter.deny { border-color: #ff5470; }
   .rail-badge {
     position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 3px;
     border-radius: 9px; background: var(--accent); color: #06281f;
@@ -176,9 +234,17 @@
   read-out next to ASSIST - the score-pill sheet path is unchanged. Icon-sized at
   <=430px so the header keeps fitting with zero scroll. -->
   <span id="walletChip" class="wallet-chip" title="Earned points (wallet)">◆ 0</span>
-  <!-- HELP ENTRY (owner request 2026-12-06): icon-sized "?" pill at the END of
-  the header. Opens the SAME help sheet as the overlay's Help button. -->
-  <button id="helpBtn" class="pill help-pill" title="Help: how to play">?</button>
+  <!-- SETTINGS HUB (owner wave 2026-12-06: «кнопка помощь лучше кнопка настройки
+  и там уже внутри помощь»). The old "?" help pill became the SETTINGS gear - a
+  pictogram with NO text word (owner: «еще меньше текста ... пиктограммы»).
+  The old helpBtn id is REPURPOSED, not replaced: every existing
+  markup/listener pin stays honest. It opens the settings panel (the help
+  sheet, same fixed-panel pattern): help sections + language picker + Options. -->
+  <button id="helpBtn" class="pill help-pill settings-pill" title="Settings" aria-label="Settings">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">
+      <path fill="currentColor" d="M19.14 12.94a7.6 7.6 0 0 0 .05-.94 7.6 7.6 0 0 0-.05-.94l2.03-1.58a.5.5 0 0 0 .12-.63l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.3 7.3 0 0 0-1.62-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.5.5 0 0 0-.6.22L2.67 8.85a.5.5 0 0 0 .12.63l2.03 1.58a7.6 7.6 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.63l1.92 3.32c.14.24.42.34.6.22l2.39-.96c.49.38 1.03.7 1.62.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54a7.3 7.3 0 0 0 1.62-.94l2.39.96c.24.1.5 0 .6-.22l1.92-3.32a.5.5 0 0 0-.12-.63zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/>
+    </svg>
+  </button>
 </header>
 <main>
   <div class="boardwrap">
@@ -189,9 +255,10 @@
       <button id="ovBtn">Play</button>
       <button id="ovSprintBtn" class="secondary">Sprint 40L</button>
       <button id="ovDailyBtn" class="secondary">Daily seed</button>
-      <!-- HELP ENTRY (owner request 2026-12-06): lives in the overlay, so it is
-      present in the pause overlay too; opens the SAME help sheet as "?" -->
-      <button id="ovHelpBtn" class="secondary">Help</button>
+      <!-- SETTINGS HUB (owner wave 2026-12-06): lives in the overlay, so it is
+      present in the pause overlay too; opens the SAME settings panel as the gear
+      (the old "?" entry became the gear - id kept, repurposed) -->
+      <button id="ovHelpBtn" class="secondary">Settings</button>
       <div id="ovLoadout" class="loadout">
         <span id="loWallet" class="lo-wallet">WALLET 0</span>
         <div class="lo-row">
@@ -218,9 +285,10 @@
   <!-- items v2 (relocated 2026-12-06, owner: «потом кнопки не должны быть на игровом поле»):
   the item buttons are INLINE members of the touch bar - the board is never covered.
   Separate DOM elements: their touches never reach the board gesture listeners.
-  Stock > 0 -> useItem with a smart default cursor; stock 0 -> the item sheet
-  (buy path) opens instead. Ids, badges, live price tags and the one-tap
-  quick-buy behavior are unchanged - only the container moved. -->
+  Stock > 0 -> useItem with a smart default cursor; stock 0 -> one-tap
+  quick-buy-and-target with funds, deny flash without (owner invariant
+  «бонусы не должны открывать меню»: a bonus tap NEVER opens a menu - the sheet
+  is score-pill only). Ids, badges, live price tags unchanged. -->
   <div id="itemRail" class="item-rail">
     <button id="railBomb" class="rail-btn" aria-label="Bomb">&#128163;<span id="railBombCount" class="rail-badge">0</span><span id="railBombPrice" class="rail-price">1500</span></button>
     <button id="railCutter" class="rail-btn" aria-label="Cutter">&#9986;<span id="railCutterCount" class="rail-badge">0</span><span id="railCutterPrice" class="rail-price">4000</span></button>
@@ -242,13 +310,16 @@
   <span id="walletWarnSheet" class="wallet-warn hidden">wallet not persisted on this device</span>
   <div class="sheet-hint" id="sheetHint">Steer: arrows &middot; Confirm: tap board / Space / X &middot; Cancel: Z / Esc</div>
 </div>
-<!-- HELP SHEET (owner request 2026-12-06): fixed bottom panel, same pattern as
-the item sheet. The PANEL scrolls internally (.help-body); the body never does.
+<!-- SETTINGS PANEL (owner wave 2026-12-06): fixed bottom panel, same pattern as
+the item sheet - it IS the old help sheet, repurposed as the settings hub: the
+help sections + the language picker live inside, plus the Options stub (the
+future orientation/settings choices; owner: «выбор ориентации в опциях»). The
+PANEL scrolls internally (.help-body); the body never does (zero-scroll).
 Every string below is an English default that applyI18n() re-renders through t()
 at init and on every language switch. -->
 <div id="helpSheet" class="sheet help-sheet hidden">
   <div class="sheet-head">
-    <span id="helpTitle">HOW TO PLAY</span>
+    <span id="helpTitle">SETTINGS</span>
     <button id="helpClose" class="pill">CLOSE</button>
   </div>
   <div class="help-body">
@@ -266,6 +337,10 @@ at init and on every language switch. -->
     <p id="helpScoring">Combos, back-to-back difficult clears, T-spins and Perfect Clears pay bonuses - but only in manual play. With ASSIST on, the assist is an assist: it never farms depth bonuses for you.</p>
     <h3 id="helpLangT">Language</h3>
     <div id="helpLangs" class="help-langs"></div>
+    <!-- SETTINGS HUB stub section (owner invariant wave 2026-12-06: orientation
+    and settings choices will live here - «выбор ориентации в опциях»). -->
+    <h3 id="helpOptionsT">Options</h3>
+    <p id="helpOptions">Orientation and other game settings will live here. Until then, every control and rule is in the sections above.</p>
   </div>
 </div>
 <script>
@@ -643,7 +718,15 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     "touch.rotate": { ru: "поворот", en: "rotate", uk: "поверт", de: "Drehen", fr: "pivoter", es: "rotar", pt: "girar", tr: "döndür", zh: "旋转", ja: "回転", it: "ruota" },
     "touch.drop": { ru: "сброс", en: "hard drop", uk: "скидання", de: "Harter Drop", fr: "chute immédiate", es: "caída instantánea", pt: "queda instantânea", tr: "anında düşüş", zh: "硬降", ja: "ハードドロップ", it: "caduta istantanea" },
     "rail.bomb": { ru: "Бомба", en: "Bomb", uk: "Бомба", de: "Bombe", fr: "Bombe", es: "Bomba", pt: "Bomba", tr: "Bomba", zh: "炸弹", ja: "ボム", it: "Bomba" },
-    "rail.cutter": { ru: "Резак", en: "Cutter", uk: "Різак", de: "Schneider", fr: "Coupeur", es: "Cortador", pt: "Cortador", tr: "Kesici", zh: "切割器", ja: "カッター", it: "Taglierino" }
+    "rail.cutter": { ru: "Резак", en: "Cutter", uk: "Різак", de: "Schneider", fr: "Coupeur", es: "Cortador", pt: "Cortador", tr: "Kesici", zh: "切割器", ja: "カッター", it: "Taglierino" },
+    // SETTINGS HUB (owner wave 2026-12-06): the "?" pill became the gear, the
+    // help sheet became the settings panel. ru/en/uk written properly; the rest
+    // are machine-quality (starter-set policy, disclosed above the table).
+    "settings.title": { ru: "НАСТРОЙКИ", en: "SETTINGS", uk: "НАЛАШТУВАННЯ", de: "EINSTELLUNGEN", fr: "PARAMÈTRES", es: "AJUSTES", pt: "CONFIGURAÇÕES", tr: "AYARLAR", zh: "设置", ja: "設定", it: "IMPOSTAZIONI" },
+    "settings.btnTitle": { ru: "Настройки: помощь, язык и опции", en: "Settings: help, language and options", uk: "Налаштування: допомога, мова та опції", de: "Einstellungen: Hilfe, Sprache und Optionen", fr: "Paramètres : aide, langue et options", es: "Ajustes: ayuda, idioma y opciones", pt: "Configurações: ajuda, idioma e opções", tr: "Ayarlar: yardım, dil ve seçenekler", zh: "设置：帮助、语言和选项", ja: "設定：ヘルプ、言語、オプション", it: "Impostazioni: guida, lingua e opzioni" },
+    "settings.btn": { ru: "НАСТРОЙКИ", en: "SETTINGS", uk: "НАЛАШТУВАННЯ", de: "EINSTELLUNGEN", fr: "PARAMÈTRES", es: "AJUSTES", pt: "CONFIGURAÇÕES", tr: "AYARLAR", zh: "设置", ja: "設定", it: "IMPOSTAZIONI" },
+    "settings.optionsT": { ru: "Опции", en: "Options", uk: "Опції", de: "Optionen", fr: "Options", es: "Opciones", pt: "Opções", tr: "Seçenekler", zh: "选项", ja: "オプション", it: "Opzioni" },
+    "settings.options": { ru: "Здесь появятся выбор ориентации и другие настройки игры. Пока что все управление и правила - в разделах выше.", en: "Orientation and other game settings will live here. Until then, every control and rule is in the sections above.", uk: "Тут з'явиться вибір орієнтації та інші налаштування гри. Поки що все керування і правила - у розділах вище.", de: "Hier erscheinen Ausrichtung und weitere Spieleinstellungen. Bis dahin findest du Steuerung und Regeln in den Abschnitten oben.", fr: "L'orientation et d'autres paramètres de jeu seront ici. En attendant, toutes les commandes et règles sont dans les sections ci-dessus.", es: "Aquí estarán la orientación y otros ajustes del juego. Mientras tanto, todos los controles y reglas están en las secciones de arriba.", pt: "Aqui ficarão a orientação e outras configurações do jogo. Enquanto isso, todos os controles e regras estão nas seções acima.", tr: "Yön seçimi ve diğer oyun ayarları burada olacak. O zamana kadar tüm kontroller ve kurallar yukarıdaki bölümlerde.", zh: "方向选择和其他游戏设置将放在这里。在此之前，所有控制和规则都在上面的章节中。", ja: "画面の向きなどのゲーム設定はここに用意されます。それまでは、操作方法とルールは上の各セクションにあります。", it: "Qui trovati l'orientamento e altre impostazioni di gioco. Intanto, comandi e regole sono nelle sezioni sopra." }
   };
   let langManual = null; // manual override: setLang() writes it + localStorage "zellLang"
   function matchLang(code) {
@@ -701,10 +784,12 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     const hc = g("holdCv"); if (hc) hc.title = t("hud.hold");
     if (assistBtn) { assistBtn.textContent = t("assist.label"); if ("title" in assistBtn) assistBtn.title = t("assist.title"); }
     const wc = g("walletChip"); if (wc) wc.title = t("wallet.title");
-    const hbp = g("helpBtn"); if (hbp) hbp.title = t("help.pillTitle");
+    // settings hub: the gear (old "?" pill, id kept) and the overlay button both
+    // carry SETTINGS wording now (owner wave 2026-12-06)
+    const hbp = g("helpBtn"); if (hbp) hbp.title = t("settings.btnTitle");
     setT("ovSprintBtn", "ov.sprint");
     setT("ovDailyBtn", "ov.daily");
-    setT("ovHelpBtn", "help.btn");
+    setT("ovHelpBtn", "settings.btn");
     if (overlay && !overlay.classList.contains("hidden")) {
       // state-dependent overlay text: re-render ONLY what the current state owns
       if (paused && !gameOver) {
@@ -750,8 +835,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     setA("tbDrop", "touch.drop");
     setA("railBomb", "rail.bomb");
     setA("railCutter", "rail.cutter");
-    // help sheet sections
-    setT("helpTitle", "help.title");
+    // settings panel sections (the old help sheet: same sections, new title)
+    setT("helpTitle", "settings.title");
     setT("helpClose", "help.close");
     setT("helpModesT", "help.modesT");
     setT("helpModes", "help.modes");
@@ -766,6 +851,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     setT("helpScoringT", "help.scoringT");
     setT("helpScoring", "help.scoring");
     setT("helpLangT", "help.lang");
+    setT("helpOptionsT", "settings.optionsT");
+    setT("helpOptions", "settings.options");
     renderHelpLangs();
     updateItemUI();
   }
@@ -792,9 +879,9 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       if (b && b.classList) b.classList.toggle("on", code === lang);
     }
   }
-  // help sheet open/close: BOTH entries ("?" pill + overlay Help button) open
-  // the SAME sheet; the panel is position:fixed and scrolls internally, the
-  // body never does (zero-scroll invariant).
+  // settings panel open/close: BOTH entries (header gear + overlay Settings
+  // button) open the SAME panel (the old help sheet, repurposed); the panel is
+  // position:fixed and scrolls internally, the body never does (zero-scroll).
   const helpSheetEl = document.getElementById("helpSheet");
   const helpBtnEl = document.getElementById("helpBtn");
   const helpCloseEl = document.getElementById("helpClose");
@@ -936,6 +1023,11 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // hardcoded colors untouched - a no-op.
   const themeState = { boardBg: "#0a0d1a", accent: "#5eead4", accentBand: "rgba(94,234,212,.13)", source: "default" };
   const miniDpr = Math.min(window.devicePixelRatio || 1, 3);
+  // NEXT slot geometry log (capped ring): every NEXT draw records the 3 slot
+  // boxes so the smoke suite can prove the previews never overflow their slot
+  // or the canvas (owner: «следующая фигура сверху - не должно корраптится»).
+  // Presentation-only: nothing reads it but __tetris.nextSlotsDbg().
+  const nextSlotsLog = [];
 
   function fitMini() {
     // scale mini-canvas backing stores by DPR so HOLD/NEXT previews stay sharp on HiDPI
@@ -2065,12 +2157,26 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       // NEXT layer a: static depth hierarchy - slot 0 reads instantly (10px,
       // full alpha), slots 1-2 fade back (7px/.60, 6px/.38). FX=0 keeps today's
       // uniform 8px previews.
-      const size = FX ? [10, 7, 6][i] : 8;
+      // NEXT AUDIT FIX (owner wave 2026-12-06: «следующая фигура сверху - не
+      // должно корраптится»): the cell size is CLAMPED to the slot box. A
+      // squeezed NEXT canvas (flex:1 min-width:0 in a tight header) used to let
+      // a 4-wide piece at 10px/cell overflow into its neighbours and the canvas
+      // edge - the "corrupted" NEXT the owner reported. The clamp is INACTIVE at
+      // every sane width (a 150px canvas keeps 10/7/6/8 exactly); it only bites
+      // when the slot cannot hold the base size. Slot geometry is recorded for
+      // the smoke NEXT-sanity check (nextSlotsDbg) - presentation-only.
+      const slotW = NW / 3;
+      const rows = m.filter(r => r.some(v => v)).length;
+      const baseSize = FX ? [10, 7, 6][i] : 8;
+      const maxByW = Math.floor((slotW - 4) / Math.max(m[0].length, 1));
+      const maxByH = Math.floor((NH - 4) / Math.max(rows, 1));
+      const size = Math.max(3, Math.min(baseSize, maxByW, maxByH));
       const alpha = FX ? [1, 0.60, 0.38][i] : 1;
       const w = m[0].length * size;
-      const rows = m.filter(r => r.some(v => v)).length;
-      const ox = i * (NW / 3) + (NW / 3 - w) / 2;
+      const ox = i * slotW + (slotW - w) / 2;
       const oy = (NH - rows * size) / 2;
+      nextSlotsLog.push({ i, x: ox, y: oy, w, h: rows * size, size, nw: NW, nh: NH });
+      if (nextSlotsLog.length > 24) nextSlotsLog.shift();
       const wrapped = i === 0 && slot0s !== 1;
       if (wrapped) { nctx.save(); nctx.translate(NW / 6, NH / 2); nctx.scale(slot0s, slot0s); nctx.translate(-NW / 6, -NH / 2); }
       let row = 0;
@@ -3091,17 +3197,22 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // ---- items v2: rail buttons, relocated INTO the touch bar (owner invariant
   // 2026-12-06: «игровое окно оно не должно быть закрываться другими кнопками»).
   // Separate DOM elements off the canvas: their touches never reach the board
-  // gesture listeners. Stock > 0 -> useItem(kind) with the smart
-  // default cursor; stock 0 -> open the item sheet (buy path). The score-pill
-  // sheet path and the overlay loadout path stay unchanged.
+  // gesture listeners. NO-MENU INVARIANT (owner wave 2026-12-06, verbatim:
+  // «бонусы не должны открывать меню»): a bonus tap NEVER opens a menu - not
+  // even with 0 stock. Stock > 0 -> useItem(kind) with the smart default
+  // cursor; stock 0 + funds -> one-tap quick-buy-and-target; stock 0 + no
+  // funds -> deny flash (the live price tag already shows the cost). The item
+  // sheet is reachable ONLY via the score-pill tap and the overlay loadout.
   const railBombEl = document.getElementById("railBomb");
   const railCutterEl = document.getElementById("railCutter");
   // ONE-TAP QUICK-BUY-AND-USE (owner decision 2026-12-06: «в один клик быстро
   // получить бомбу по сути это сразу и покупка и применение»). Stock 0 + funds:
   // deduct EXACTLY the dynamic price, stock becomes 1, enter target mode with
   // the smart default cursor IN THE SAME TAP (no sheet). Stock 0 + no funds:
-  // the existing buy path (sheet, now showing the dynamic price). Cap reached:
-  // the existing refusal (deny flash) - a quick-buy never over-sells (G4).
+  // DENY FLASH (re-pinned in the settings-hub run 2026-12-06 per the owner
+  // invariant «бонусы не должны открывать меню» - the old sheet detour is gone;
+  // the live price tag on the button already shows the cost before the tap).
+  // Cap reached: the existing refusal (deny flash) - a quick-buy never over-sells (G4).
   // Stock > 0: unchanged (target mode; useItem owns the re-tap path).
   function railTap(kind) {
     const have = kind === "bomb" ? stockB : stockC;
@@ -3113,8 +3224,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (have >= cap) { denyFlash(kind); return; } // refusal, never over-sell
     const price = itemPrice(kind);
     if (walletPts < price) {
-      if (itemSheetEl) { updateItemUI(); itemSheetEl.classList.remove("hidden"); }
-      return; // the sheet shows the live price - the player sees it before any spend
+      denyFlash(kind); // NO-MENU INVARIANT: a denied tap flashes, never opens a menu
+      return;
     }
     walletPts -= price; // the wallet remains the currency: payment from the wallet
     walletSave();
@@ -3122,12 +3233,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     updateItemUI();
     if (useItem(kind)) { hideItemSheet(); draw(); return; }
     // cannot use right now (not a calm moment / nothing worth targeting): never
-    // charge for an item the player cannot use - full rollback, sheet opens
+    // charge for an item the player cannot use - full rollback + deny flash
+    // (NO-MENU INVARIANT: the rollback used to open the sheet; it denies now)
     if (kind === "bomb") stockB = 0; else stockC = 0;
     walletPts += price;
     walletSave();
     updateItemUI();
-    if (itemSheetEl) { updateItemUI(); itemSheetEl.classList.remove("hidden"); }
+    denyFlash(kind);
   }
   if (railBombEl) railBombEl.addEventListener("click", () => railTap("bomb"));
   if (railCutterEl) railCutterEl.addEventListener("click", () => railTap("cutter"));
@@ -3218,6 +3330,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     replay,
     snapshot,
     queueDbg: () => ({ queue: queue.slice(), bag: bag.slice() }),
+    // NEXT audit test surface (owner: «следующая фигура сверху - не должно
+    // корраптится»): the slot geometry the NEXT draw most recently recorded.
+    // Presentation-only - no logic reads it.
+    nextSlotsDbg: () => nextSlotsLog.slice(),
     scoreTable: () => SCORE,
     // AUTO-BALANCE V1 test surface: knob registry. tune(overrides) applies
     // session-scoped overrides (tests/sims only - unknown or non-finite keys
