@@ -424,9 +424,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // the wallet is paid point-by-point through the ONE sync chokepoint
     // (syncWalletEarn). earnMult scales the earn rate against scored points and
     // is applied ONLY in the sync layer - never inside walletEarn (the test hook
-    // stays 1:1). Default 1.0 keeps wallet==score parity; bounds cap at 1.0 so
-    // the tuner can only make earning HARDER, never mint points out of nothing.
-    earnMult: 1.0,
+    // stays 1:1). Bounds cap at 1.0 so the tuner can only make earning HARDER,
+    // never mint points out of nothing.
+    // Default 0.3 via the tuner propose-and-wait human gate (2026-12-06, owner
+    // delegated the call: «че ждем»): sim showed a SKILLED run could quick-buy
+    // its first bomb ~15-25s in («легко получить» complaint); at 0.3 the target
+    // band is ~50-85s to the first mid-run bomb.
+    earnMult: 0.3,
     // DAILY STREAKS + FREEZE (owner queue 2026-12-06, longgame research #2):
     // retention loop on top of the Daily seed mode. streakFreezeCost is the
     // earned-point wallet price of ONE freeze charge (a charge bridges exactly
