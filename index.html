@@ -59,7 +59,12 @@
     .help-pill { width: 32px; padding: 7px 0; }
   }
   /* the merged ASSIST pill is one button: the old two-pill <=380px tightening is gone (zero-scroll invariant holds) */
-  #holdCv { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; width: 34px; height: 34px; }
+  /* OWNER LAYOUT WAVE (2026-12-06): «когда фигуры нет бокс не должен отображаться» -
+  the hold box ships .hidden and appears ONLY while a piece is actually held
+  (syncHoldBox in shell.js); with the mode OFF it never appears at all. The
+  show/hide reflow of the header row is owner-chosen and can never scroll
+  (the header is flex:none inside the overflow:hidden column). */
+  #holdCv { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; width: 34px; height: 34px; flex: none; }
   .pill {
     flex: none; background: var(--panel); color: var(--dim); border: 1px solid var(--line);
     border-radius: 10px; padding: 8px 12px; font-size: 11px; font-weight: 700; letter-spacing: 1px;
@@ -67,6 +72,18 @@
   }
   .pill.on { background: var(--accent); color: #06281f; border-color: var(--accent); }
   main { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  /* OWNER LAYOUT WAVE (2026-12-06, verbatim spec): «само игровое поле ... можно
+  подвинуть в сторону чтобы сбоку были места для бомбы и ножниц» - the board and
+  the bonus rail share ONE normal-flow row: the rail is a SIBLING of the board
+  area, never absolutely positioned over it («игровое окно ... не должно быть
+  закрываться»). The Side option moves the pair (rail-left flips the row); the
+  header stays centered and untouched. fit() subtracts the rail column so the
+  board absorbs the leftover space - zero scroll on a 360px phone. */
+  .play-area {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    max-width: 560px; width: 100%; min-width: 0;
+  }
+  .play-area.rail-left { flex-direction: row-reverse; } /* board shifts opposite the rail */
   .boardwrap { position: relative; line-height: 0; }
   #board { background: #0a0d1a; border: 2px solid var(--line); border-radius: 10px; touch-action: none; }
   .overlay {
@@ -110,6 +127,24 @@
     border-color: #2fd4bb; color: #04241c;
   }
   .touch button:active { transform: scale(0.94); filter: brightness(1.35); } /* transform+filter press: never resizes or reflows */
+  /* OWNER LAYOUT WAVE: the HOLD button - a SIXTH control that exists ONLY while
+  the hold mode is ON (default OFF -> .hidden). Pictogram-only (owner text
+  policy): an inline SVG swap glyph, distinct from the five text glyphs above.
+  Violet family keeps the per-family color language (movement=blue, drop=teal,
+  items=ember, hold=violet). 6 buttons at 360px: 344px - 5x8px gaps = 304px / 6
+  ~= 50px each - the flex row still fits, zero scroll. */
+  #tbHold {
+    background: linear-gradient(165deg, #7b4bd6, #5a34a8 55%, #45268a);
+    border-color: #9a6cf0; color: #efe6ff;
+  }
+  #tbHold svg { display: block; margin: 0 auto; }
+  /* OWNER LAYOUT WAVE: real settings options (Hold mode + rail side) inside the
+  settings hub's Options section - label left, toggle pill right. Padding/gap
+  only: the panel scrolls internally like every other hub section (zero scroll). */
+  .opt-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
+  .opt-lbl { color: var(--text); font-size: 12px; letter-spacing: 1px; font-weight: 700; }
+  .opt-toggle { padding: 6px 14px; min-width: 74px; }
+  .opt-hint { color: var(--dim); font-size: 10px; line-height: 1.4; margin: 4px 0 0; }
   /* ---- ITEMS V1: pre-run loadout rows (inside the existing overlay) and the
   in-run bottom sheet. The sheet is position:fixed - an overlay PANEL over the
   touch bar; it never enters the document flow, so the zero-scroll invariant
@@ -182,15 +217,15 @@
   }
   @media (max-width: 430px) { #walletChip { padding: 8px 6px; letter-spacing: 0; } }
   .wallet-warn { color: #ffb4a2; font-size: 10px; letter-spacing: .5px; text-align: center; }
-  /* OWNER INVARIANT (2026-12-06): «потом кнопки не должны быть на игровом поле» -
-  the item rail lives INSIDE the bottom touch bar as an inline flex segment, never
-  over the board. Fit at a 360px phone: body pads 8px/side -> 344px; .touch has
-  6 flex children (5 control buttons + this segment) with 5x8px gaps = 40px;
-  304px split flex:1x5 + flex:2 -> control buttons ~43px, segment ~87px, each
-  item button ~40px - one 58px-tall row, zero scroll (flex shrinks, nothing wraps). */
-  .item-rail { display: flex; flex: 2; gap: 6px; min-width: 0; }
+  /* OWNER LAYOUT WAVE (2026-12-06): the rail is NO LONGER a touch-bar segment -
+  it is a VERTICAL column beside the board (owner: «чтобы сбоку были места для
+  бомбы и ножниц»). Same buttons, same ids, same railTap listeners - a pure DOM
+  relocation. Fit at a 360px phone: body pads 8px/side -> 344px; play-area =
+  board + 8px gap + 50px rail -> the board column shrinks to <=286px and fit()
+  scales the canvas inside it (zero scroll; the board is never covered). */
+  .item-rail { display: flex; flex-direction: column; flex: none; gap: 8px; width: 50px; min-width: 0; }
   .item-rail .rail-btn {
-    position: relative; flex: 1; min-width: 0; max-width: 84px; height: 58px; border-radius: 14px;
+    position: relative; flex: none; width: 100%; height: 58px; border-radius: 14px;
     background: var(--panel); color: var(--text); border: 1px solid var(--line);
     font-size: 18px; line-height: 1; cursor: pointer; touch-action: manipulation; opacity: .8;
   }
@@ -242,7 +277,11 @@
 </head>
 <body>
 <header>
-  <canvas id="holdCv" width="34" height="34" title="Hold (C)"></canvas>
+  <!-- OWNER LAYOUT WAVE (2026-12-06): the hold box is hidden by default - it
+  appears ONLY when the hold mode is ON and a piece is actually held (the old
+  always-visible dead square is gone; owner: «когда фигуры нет бокс не должен
+  отображаться»). -->
+  <canvas id="holdCv" class="hidden" width="34" height="34" title="Hold (C)"></canvas>
   <div class="stat"><span class="lbl" id="lblScore">SCORE</span><span class="val" id="score">0</span></div>
   <div class="stat"><span class="lbl" id="lblLevel">LVL</span><span class="val" id="level">1</span></div>
   <canvas id="next" width="150" height="34"></canvas>
@@ -264,6 +303,11 @@
   </button>
 </header>
 <main>
+  <!-- OWNER LAYOUT WAVE (2026-12-06): board + bonus rail share this normal-flow
+  row. The rail is a SIBLING of the board area (never over it), and the Side
+  option (settings -> Options) flips .rail-left so the board shifts opposite the
+  rail. Default: rail RIGHT (DOM order). -->
+  <div id="playArea" class="play-area">
   <div class="boardwrap">
     <canvas id="board" width="300" height="600"></canvas>
     <div id="overlay" class="overlay">
@@ -306,24 +350,36 @@
       </div>
     </div>
   </div>
+  <!-- items v2 (relocated AGAIN by the owner layout wave 2026-12-06, verbatim:
+  «само игровое поле ... можно подвинуть в сторону чтобы сбоку были места для
+  бомбы и ножниц»): the rail is a VERTICAL column BESIDE the board - a sibling
+  of the board area inside #playArea, never over it. Same buttons, ids, badges
+  and price tags; railTap behavior is preserved EXACTLY (stock > 0 -> useItem
+  with a smart default cursor; stock 0 -> one-tap quick-buy-and-target with
+  funds, deny flash without; re-tap cancels - a bonus tap NEVER opens a menu).
+  The Side option in Settings flips #playArea.rail-left: the board shifts
+  opposite the rail. -->
+  <div id="itemRail" class="item-rail">
+    <button id="railBomb" class="rail-btn" aria-label="Bomb">&#128163;<span id="railBombCount" class="rail-badge">0</span><span id="railBombPrice" class="rail-price">1500</span></button>
+    <button id="railCutter" class="rail-btn" aria-label="Cutter">&#9986;<span id="railCutterCount" class="rail-badge">0</span><span id="railCutterPrice" class="rail-price">4000</span></button>
+  </div>
+  </div>
 </main>
+<!-- BOTTOM BAR = CONTROLS ONLY (owner layout wave 2026-12-06): the five control
+buttons plus #tbHold, which exists ONLY while the hold mode is ON (default OFF
+-> .hidden; max six buttons, they still fit a 360px phone). HOLD is a pictogram
+with NO text word (owner text policy): an inline SVG swap glyph, violet family. -->
 <div class="touch">
   <button id="tbLeft" data-k="ArrowLeft" aria-label="left">&#9664;</button>
   <button id="tbSoft" data-k="softdrop" aria-label="soft drop">&#9660;</button>
   <button id="tbRight" data-k="ArrowRight" aria-label="right">&#9654;</button>
   <button id="tbRot" data-k="rotate" aria-label="rotate">&#8635;</button>
   <button id="tbDrop" data-k="drop" aria-label="hard drop">&#9699;</button>
-  <!-- items v2 (relocated 2026-12-06, owner: «потом кнопки не должны быть на игровом поле»):
-  the item buttons are INLINE members of the touch bar - the board is never covered.
-  Separate DOM elements: their touches never reach the board gesture listeners.
-  Stock > 0 -> useItem with a smart default cursor; stock 0 -> one-tap
-  quick-buy-and-target with funds, deny flash without (owner invariant
-  «бонусы не должны открывать меню»: a bonus tap NEVER opens a menu - the sheet
-  is score-pill only). Ids, badges, live price tags unchanged. -->
-  <div id="itemRail" class="item-rail">
-    <button id="railBomb" class="rail-btn" aria-label="Bomb">&#128163;<span id="railBombCount" class="rail-badge">0</span><span id="railBombPrice" class="rail-price">1500</span></button>
-    <button id="railCutter" class="rail-btn" aria-label="Cutter">&#9986;<span id="railCutterCount" class="rail-badge">0</span><span id="railCutterPrice" class="rail-price">4000</span></button>
-  </div>
+  <button id="tbHold" class="hidden" data-k="hold" aria-label="Hold" title="Hold">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
+      <path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M7 4 3 8l4 4M3 8h13M17 20l4-4-4-4M21 16H8"/>
+    </svg>
+  </button>
 </div>
 <div id="itemSheet" class="sheet hidden">
   <div class="sheet-head">
@@ -360,10 +416,22 @@ at init and on every language switch. -->
     sections follow. -->
     <h3 id="helpLangT">Language</h3>
     <div id="helpLangs" class="help-langs"></div>
-    <!-- SETTINGS HUB stub section (owner invariant wave 2026-12-06: orientation
-    and settings choices will live here - «выбор ориентации в опциях»). -->
+    <!-- SETTINGS HUB real options (owner layout wave 2026-12-06 - the old stub
+    «orientation and other settings will live here» became REAL choices):
+    Hold on/off (default OFF = hold fully disabled: no button, no box, C no-ops)
+    + bonus rail side (default RIGHT; the board shifts opposite the rail). Both
+    persist under the guarded localStorage key "zellOpts"; every label is an
+    English default that applyI18n() re-renders through t(). -->
     <h3 id="helpOptionsT">Options</h3>
-    <p id="helpOptions">Orientation and other game settings will live here. Until then, every control and rule is in the sections above.</p>
+    <div class="opt-row">
+      <span id="optHoldLbl" class="opt-lbl">Hold mode</span>
+      <button id="optHoldBtn" class="pill opt-toggle" aria-label="Hold mode">OFF</button>
+    </div>
+    <div class="opt-row">
+      <span id="optSideLbl" class="opt-lbl">Bonus rail side</span>
+      <button id="optSideBtn" class="pill opt-toggle" aria-label="Bonus rail side">RIGHT</button>
+    </div>
+    <p id="helpOptions" class="opt-hint">Hold mode adds the reserve button and box (key C); a run that uses hold counts as item-assisted. The bonus rail sits beside the board - pick its side here; the board shifts to the other side.</p>
     <h3 id="helpModesT">Modes</h3>
     <p id="helpModes">Normal run: play freely. ASSIST: one tap turns the smart stack on - AUTO picks the rotation and resting spot for the column you steer to, SLIDE adds tuck-ins under overhangs. The shadow always shows exactly where the piece will land. SLIDE-only: press V (the pill turns both on together).</p>
     <!-- fix run 2026-12-06 (STREAK/FREEZE EXPLAINED): the daily-streak rules a
@@ -938,7 +1006,21 @@ at init and on every language switch. -->
       "settings.btnTitle": { ru: "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438: \u043F\u043E\u043C\u043E\u0449\u044C, \u044F\u0437\u044B\u043A \u0438 \u043E\u043F\u0446\u0438\u0438", en: "Settings: help, language and options", uk: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F: \u0434\u043E\u043F\u043E\u043C\u043E\u0433\u0430, \u043C\u043E\u0432\u0430 \u0442\u0430 \u043E\u043F\u0446\u0456\u0457", de: "Einstellungen: Hilfe, Sprache und Optionen", fr: "Param\xE8tres : aide, langue et options", es: "Ajustes: ayuda, idioma y opciones", pt: "Configura\xE7\xF5es: ajuda, idioma e op\xE7\xF5es", tr: "Ayarlar: yard\u0131m, dil ve se\xE7enekler", zh: "\u8BBE\u7F6E\uFF1A\u5E2E\u52A9\u3001\u8BED\u8A00\u548C\u9009\u9879", ja: "\u8A2D\u5B9A\uFF1A\u30D8\u30EB\u30D7\u3001\u8A00\u8A9E\u3001\u30AA\u30D7\u30B7\u30E7\u30F3", it: "Impostazioni: guida, lingua e opzioni" },
       "settings.btn": { ru: "\u041D\u0410\u0421\u0422\u0420\u041E\u0419\u041A\u0418", en: "SETTINGS", uk: "\u041D\u0410\u041B\u0410\u0428\u0422\u0423\u0412\u0410\u041D\u041D\u042F", de: "EINSTELLUNGEN", fr: "PARAM\xC8TRES", es: "AJUSTES", pt: "CONFIGURA\xC7\xD5ES", tr: "AYARLAR", zh: "\u8BBE\u7F6E", ja: "\u8A2D\u5B9A", it: "IMPOSTAZIONI" },
       "settings.optionsT": { ru: "\u041E\u043F\u0446\u0438\u0438", en: "Options", uk: "\u041E\u043F\u0446\u0456\u0457", de: "Optionen", fr: "Options", es: "Opciones", pt: "Op\xE7\xF5es", tr: "Se\xE7enekler", zh: "\u9009\u9879", ja: "\u30AA\u30D7\u30B7\u30E7\u30F3", it: "Opzioni" },
-      "settings.options": { ru: "\u0417\u0434\u0435\u0441\u044C \u043F\u043E\u044F\u0432\u044F\u0442\u0441\u044F \u0432\u044B\u0431\u043E\u0440 \u043E\u0440\u0438\u0435\u043D\u0442\u0430\u0446\u0438\u0438 \u0438 \u0434\u0440\u0443\u0433\u0438\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u0438\u0433\u0440\u044B. \u041F\u043E\u043A\u0430 \u0447\u0442\u043E \u0432\u0441\u0435 \u0443\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0435 \u0438 \u043F\u0440\u0430\u0432\u0438\u043B\u0430 - \u0432 \u0440\u0430\u0437\u0434\u0435\u043B\u0430\u0445 \u0432\u044B\u0448\u0435.", en: "Orientation and other game settings will live here. Until then, every control and rule is in the sections above.", uk: "\u0422\u0443\u0442 \u0437'\u044F\u0432\u0438\u0442\u044C\u0441\u044F \u0432\u0438\u0431\u0456\u0440 \u043E\u0440\u0456\u0454\u043D\u0442\u0430\u0446\u0456\u0457 \u0442\u0430 \u0456\u043D\u0448\u0456 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F \u0433\u0440\u0438. \u041F\u043E\u043A\u0438 \u0449\u043E \u0432\u0441\u0435 \u043A\u0435\u0440\u0443\u0432\u0430\u043D\u043D\u044F \u0456 \u043F\u0440\u0430\u0432\u0438\u043B\u0430 - \u0443 \u0440\u043E\u0437\u0434\u0456\u043B\u0430\u0445 \u0432\u0438\u0449\u0435.", de: "Hier erscheinen Ausrichtung und weitere Spieleinstellungen. Bis dahin findest du Steuerung und Regeln in den Abschnitten oben.", fr: "L'orientation et d'autres param\xE8tres de jeu seront ici. En attendant, toutes les commandes et r\xE8gles sont dans les sections ci-dessus.", es: "Aqu\xED estar\xE1n la orientaci\xF3n y otros ajustes del juego. Mientras tanto, todos los controles y reglas est\xE1n en las secciones de arriba.", pt: "Aqui ficar\xE3o a orienta\xE7\xE3o e outras configura\xE7\xF5es do jogo. Enquanto isso, todos os controles e regras est\xE3o nas se\xE7\xF5es acima.", tr: "Y\xF6n se\xE7imi ve di\u011Fer oyun ayarlar\u0131 burada olacak. O zamana kadar t\xFCm kontroller ve kurallar yukar\u0131daki b\xF6l\xFCmlerde.", zh: "\u65B9\u5411\u9009\u62E9\u548C\u5176\u4ED6\u6E38\u620F\u8BBE\u7F6E\u5C06\u653E\u5728\u8FD9\u91CC\u3002\u5728\u6B64\u4E4B\u524D\uFF0C\u6240\u6709\u63A7\u5236\u548C\u89C4\u5219\u90FD\u5728\u4E0A\u9762\u7684\u7AE0\u8282\u4E2D\u3002", ja: "\u753B\u9762\u306E\u5411\u304D\u306A\u3069\u306E\u30B2\u30FC\u30E0\u8A2D\u5B9A\u306F\u3053\u3053\u306B\u7528\u610F\u3055\u308C\u307E\u3059\u3002\u305D\u308C\u307E\u3067\u306F\u3001\u64CD\u4F5C\u65B9\u6CD5\u3068\u30EB\u30FC\u30EB\u306F\u4E0A\u306E\u5404\u30BB\u30AF\u30B7\u30E7\u30F3\u306B\u3042\u308A\u307E\u3059\u3002", it: "Qui trovati l'orientamento e altre impostazioni di gioco. Intanto, comandi e regole sono nelle sezioni sopra." },
+      // owner layout wave 2026-12-06: the stub wording («orientation ... will live
+      // here») became the real Options hint - the key stays, the text is the hold/
+      // rail explanation that ships in the markup under the two toggle rows.
+      "settings.options": { ru: "\u0420\u0435\u0436\u0438\u043C \u0440\u0435\u0437\u0435\u0440\u0432\u0430 \u0434\u043E\u0431\u0430\u0432\u043B\u044F\u0435\u0442 \u043A\u043D\u043E\u043F\u043A\u0443 \u0438 \u0431\u043E\u043A\u0441 (\u043A\u043B\u0430\u0432\u0438\u0448\u0430 C); \u0438\u0433\u0440\u0430 \u0441 \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u043D\u0438\u0435\u043C \u0440\u0435\u0437\u0435\u0440\u0432\u0430 \u0437\u0430\u0441\u0447\u0438\u0442\u044B\u0432\u0430\u0435\u0442\u0441\u044F \u043A\u0430\u043A \u0438\u0433\u0440\u0430 \u0441 \u0430\u0439\u0442\u0435\u043C\u0430\u043C\u0438. \u041F\u0430\u043D\u0435\u043B\u044C \u0431\u043E\u043D\u0443\u0441\u043E\u0432 \u0441\u0442\u043E\u0438\u0442 \u0441\u0431\u043E\u043A\u0443 \u043E\u0442 \u043F\u043E\u043B\u044F - \u0432\u044B\u0431\u0435\u0440\u0438 \u0435\u0451 \u0441\u0442\u043E\u0440\u043E\u043D\u0443 \u0437\u0434\u0435\u0441\u044C; \u043F\u043E\u043B\u0435 \u0441\u0434\u0432\u0438\u043D\u0435\u0442\u0441\u044F \u043D\u0430 \u0434\u0440\u0443\u0433\u0443\u044E \u0441\u0442\u043E\u0440\u043E\u043D\u0443.", en: "Hold mode adds the reserve button and box (key C); a run that uses hold counts as item-assisted. The bonus rail sits beside the board - pick its side here; the board shifts to the other side.", uk: "\u0420\u0435\u0436\u0438\u043C \u0440\u0435\u0437\u0435\u0440\u0432\u0443 \u0434\u043E\u0434\u0430\u0454 \u043A\u043D\u043E\u043F\u043A\u0443 \u0442\u0430 \u0431\u043E\u043A\u0441 (\u043A\u043B\u0430\u0432\u0456\u0448\u0430 C); \u0433\u0440\u0430 \u0437 \u0432\u0438\u043A\u043E\u0440\u0438\u0441\u0442\u0430\u043D\u043D\u044F\u043C \u0440\u0435\u0437\u0435\u0440\u0432\u0443 \u0437\u0430\u0440\u0430\u0445\u043E\u0432\u0443\u0454\u0442\u044C\u0441\u044F \u044F\u043A \u0433\u0440\u0430 \u0437 \u0430\u0439\u0442\u0435\u043C\u0430\u043C\u0438. \u041F\u0430\u043D\u0435\u043B\u044C \u0431\u043E\u043D\u0443\u0441\u0456\u0432 \u0441\u0442\u043E\u0457\u0442\u044C \u0437\u0431\u043E\u043A\u0443 \u0432\u0456\u0434 \u043F\u043E\u043B\u044F - \u043E\u0431\u0435\u0440\u0438 \u0457\u0457 \u0441\u0442\u043E\u0440\u043E\u043D\u0443 \u0442\u0443\u0442; \u043F\u043E\u043B\u0435 \u043F\u043E\u0441\u0443\u043D\u0435\u0442\u044C\u0441\u044F \u043D\u0430 \u0456\u043D\u0448\u0438\u0439 \u0431\u0456\u043A.", de: "Der Haltemodus f\xFCgt Halten-Schaltfl\xE4che und -Box hinzu (Taste C); ein Run mit Halten z\xE4hlt als Item-run. Die Item-Leiste steht neben dem Board - w\xE4hle hier ihre Seite; das Board r\xFCckt zur anderen Seite.", fr: "Le mode r\xE9serve ajoute le bouton et la bo\xEEte de r\xE9serve (touche C) ; une partie avec r\xE9serve compte comme une partie \xE0 objets. Le rail d'objets se trouve \xE0 c\xF4t\xE9 du plateau - choisis son c\xF4t\xE9 ici ; le plateau se d\xE9cale de l'autre c\xF4t\xE9.", es: "El modo reserva a\xF1ade el bot\xF3n y la caja de reserva (tecla C); una partida con reserva cuenta como partida con objetos. El riel de objetos est\xE1 al lado del tablero: elige su lado aqu\xED; el tablero se desplaza al otro lado.", pt: "O modo reserva adiciona o bot\xE3o e a caixa de reserva (tecla C); uma partida com reserva conta como partida com itens. O trilho de itens fica ao lado do tabuleiro - escolha o lado aqui; o tabuleiro desloca-se para o outro lado.", tr: "Yedek modu, yedek d\xFC\u011Fmesini ve kutusunu ekler (C tu\u015Fu); yedek kullan\u0131lan bir oyun e\u015Fyal\u0131 oyun say\u0131l\u0131r. E\u015Fya ray\u0131 tahtan\u0131n yan\u0131nda durur - taraf\u0131n\u0131 burada se\xE7; tahtaya di\u011Fer tarafa kayar.", zh: "\u6682\u5B58\u6A21\u5F0F\u4F1A\u6DFB\u52A0\u6682\u5B58\u6309\u94AE\u548C\u76D2\u5B50\uFF08C \u952E\uFF09\uFF1B\u4F7F\u7528\u6682\u5B58\u7684\u5BF9\u5C40\u8BA1\u4E3A\u9053\u5177\u5C40\u3002\u9053\u5177\u680F\u4F4D\u4E8E\u68CB\u76D8\u4E00\u4FA7\u2014\u2014\u5728\u8FD9\u91CC\u9009\u62E9\u5B83\u7684\u4F4D\u7F6E\uFF1B\u68CB\u76D8\u4F1A\u79FB\u5411\u53E6\u4E00\u4FA7\u3002", ja: "\u30DB\u30FC\u30EB\u30C9\u30E2\u30FC\u30C9\u306F\u30DB\u30FC\u30EB\u30C9\u30DC\u30BF\u30F3\u3068\u30DC\u30C3\u30AF\u30B9\u3092\u8FFD\u52A0\u3057\u307E\u3059\uFF08C \u30AD\u30FC\uFF09\u3002\u30DB\u30FC\u30EB\u30C9\u3092\u4F7F\u3063\u305F\u5BFE\u5C40\u306F\u30A2\u30A4\u30C6\u30E0\u4F7F\u7528\u5BFE\u5C40\u3068\u3057\u3066\u6570\u3048\u3089\u308C\u307E\u3059\u3002\u30A2\u30A4\u30C6\u30E0\u30D0\u30FC\u306F\u76E4\u306E\u6A2A\u306B\u3042\u308A\u307E\u3059 - \u3053\u3053\u3067\u5074\u3092\u9078\u629E\uFF1B\u76E4\u306F\u53CD\u5BFE\u5074\u306B\u5BC4\u308A\u307E\u3059\u3002", it: "La modalit\xE0 riserva aggiunge il pulsante e la casella di riserva (tasto C); una partita con riserva conta come partita con oggetti. Il binario degli oggetti sta accanto al tabellone - scegli il lato qui; il tabellone si sposta dall'altra parte." },
+      // OWNER LAYOUT WAVE (2026-12-06): the real Options section (Hold mode +
+      // bonus rail side) and the HOLD control button. ru/en/uk written properly;
+      // de/fr/es/pt/tr/zh/ja/it are machine-quality (starter-set policy, disclosed
+      // above the table - same as every other settings key).
+      "opts.holdT": { ru: "\u0420\u0435\u0437\u0435\u0440\u0432", en: "Hold mode", uk: "\u0420\u0435\u0437\u0435\u0440\u0432", de: "Halten", fr: "R\xE9serve", es: "Reserva", pt: "Reserva", tr: "Yedek", zh: "\u6682\u5B58", ja: "\u30DB\u30FC\u30EB\u30C9", it: "Riserva" },
+      "opts.sideT": { ru: "\u0421\u0442\u043E\u0440\u043E\u043D\u0430 \u043F\u0430\u043D\u0435\u043B\u0438 \u0431\u043E\u043D\u0443\u0441\u043E\u0432", en: "Bonus rail side", uk: "\u0421\u0442\u043E\u0440\u043E\u043D\u0430 \u043F\u0430\u043D\u0435\u043B\u0456 \u0431\u043E\u043D\u0443\u0441\u0456\u0432", de: "Seite der Item-Leiste", fr: "C\xF4t\xE9 du rail d'objets", es: "Lado del riel de objetos", pt: "Lado do trilho de itens", tr: "E\u015Fya ray\u0131n\u0131n taraf\u0131", zh: "\u9053\u5177\u680F\u4E00\u4FA7", ja: "\u30A2\u30A4\u30C6\u30E0\u30D0\u30FC\u306E\u5074", it: "Lato del binario oggetti" },
+      "opt.on": { ru: "\u0412\u041A\u041B", en: "ON", uk: "\u0423\u0412\u0406\u041C\u041A", de: "AN", fr: "MARCHE", es: "S\xCD", pt: "SIM", tr: "A\xC7IK", zh: "\u5F00", ja: "\u5165", it: "S\xCC" },
+      "opt.off": { ru: "\u0412\u042B\u041A\u041B", en: "OFF", uk: "\u0412\u0418\u041C\u041A\u041B", de: "AUS", fr: "ARR\xCAT", es: "NO", pt: "N\xC3O", tr: "KAPALI", zh: "\u5173", ja: "\u5207", it: "NO" },
+      "opt.left": { ru: "\u0412\u041B\u0415\u0412\u041E", en: "LEFT", uk: "\u041B\u0406\u0412\u041E\u0420\u0423\u0427", de: "LINKS", fr: "GAUCHE", es: "IZQ.", pt: "ESQ.", tr: "SOL", zh: "\u5DE6", ja: "\u5DE6", it: "SIN." },
+      "opt.right": { ru: "\u0412\u041F\u0420\u0410\u0412\u041E", en: "RIGHT", uk: "\u041F\u0420\u0410\u0412\u041E\u0420\u0423\u0427", de: "RECHTS", fr: "DROITE", es: "DER.", pt: "DIR.", tr: "SA\u011E", zh: "\u53F3", ja: "\u53F3", it: "DES." },
+      "touch.hold": { ru: "\u0440\u0435\u0437\u0435\u0440\u0432", en: "hold", uk: "\u0440\u0435\u0437\u0435\u0440\u0432", de: "halten", fr: "r\xE9serve", es: "reserva", pt: "reserva", tr: "yedek", zh: "\u6682\u5B58", ja: "\u30DB\u30FC\u30EB\u30C9", it: "riserva" },
       // DAILY STREAKS + FREEZE (owner queue 2026-12-06): ru/en/uk written properly;
       // de/fr/es/pt/tr/zh/ja/it are machine-quality (accepted starter-set policy,
       // same disclosure as the settings-hub keys above).
@@ -1111,6 +1193,10 @@ at init and on every language switch. -->
       setT("helpLangT", "help.lang");
       setT("helpOptionsT", "settings.optionsT");
       setT("helpOptions", "settings.options");
+      setT("optHoldLbl", "opts.holdT");
+      setT("optSideLbl", "opts.sideT");
+      setA("tbHold", "touch.hold");
+      syncOptButtons();
       renderHelpLangs();
       updateItemUI();
     }
@@ -1165,6 +1251,60 @@ at init and on every language switch. -->
     if (helpBtnEl && helpBtnEl.addEventListener) helpBtnEl.addEventListener("click", toggleHelp);
     if (ovHelpBtn && ovHelpBtn.addEventListener) ovHelpBtn.addEventListener("click", openHelp);
     if (helpCloseEl && helpCloseEl.addEventListener) helpCloseEl.addEventListener("click", closeHelp);
+    const OPTS_KEY = "zellOpts";
+    let holdEnabled = false;
+    let railSide = "right";
+    function optsLoad() {
+      try {
+        const v = localStorage.getItem(OPTS_KEY);
+        if (v == null) return;
+        const o = JSON.parse(v);
+        holdEnabled = !!(o && o.hold);
+        railSide = o && o.side === "left" ? "left" : "right";
+      } catch (e) {
+      }
+    }
+    function optsSave() {
+      try {
+        localStorage.setItem(OPTS_KEY, JSON.stringify({ hold: holdEnabled, side: railSide }));
+      } catch (e) {
+      }
+    }
+    function setOpts(o) {
+      const src = o && typeof o === "object" ? o : {};
+      if ("hold" in src) holdEnabled = !!src.hold;
+      if (src.side === "left" || src.side === "right") railSide = src.side;
+      if (!holdEnabled) holdType = null;
+      optsSave();
+      applyOptsUI();
+      draw();
+    }
+    function syncHoldBox() {
+      const show = holdEnabled && holdType != null;
+      if (holdCv && holdCv.classList) holdCv.classList.toggle("hidden", !show);
+    }
+    function syncOptButtons() {
+      const hb = document.getElementById("optHoldBtn");
+      if (hb) {
+        hb.textContent = t(holdEnabled ? "opt.on" : "opt.off");
+        if (hb.classList) hb.classList.toggle("on", holdEnabled);
+      }
+      const sb = document.getElementById("optSideBtn");
+      if (sb) sb.textContent = t(railSide === "left" ? "opt.left" : "opt.right");
+    }
+    function applyOptsUI() {
+      const pa = document.getElementById("playArea");
+      if (pa && pa.classList) pa.classList.toggle("rail-left", railSide === "left");
+      const tb = document.getElementById("tbHold");
+      if (tb && tb.classList) tb.classList.toggle("hidden", !holdEnabled);
+      syncHoldBox();
+      syncOptButtons();
+      fit();
+    }
+    const optHoldBtnEl = document.getElementById("optHoldBtn");
+    const optSideBtnEl = document.getElementById("optSideBtn");
+    if (optHoldBtnEl && optHoldBtnEl.addEventListener) optHoldBtnEl.addEventListener("click", () => setOpts({ hold: !holdEnabled }));
+    if (optSideBtnEl && optSideBtnEl.addEventListener) optSideBtnEl.addEventListener("click", () => setOpts({ side: railSide === "right" ? "left" : "right" }));
     let grid, cur, holdType, canHold, queue, bag;
     let score, lines, level, dropTimer, dropInterval, lastTime;
     let comboStreak = 0, b2bStreak = 0, tspinCount = 0, pcCount = 0;
@@ -1356,8 +1496,15 @@ at init and on every language switch. -->
       nextCv.height = Math.round(34 * miniDpr);
     }
     function fit() {
-      const w = boardbox.clientWidth, h = boardbox.clientHeight;
-      if (!w || !h) return;
+      const w0 = boardbox.clientWidth, h = boardbox.clientHeight;
+      if (!w0 || !h) return;
+      let rw = 0;
+      const railEl = document.getElementById("itemRail");
+      if (railEl && railEl.classList && !railEl.classList.contains("hidden")) {
+        const ow = railEl.offsetWidth;
+        if (isFinite(ow) && ow > 0) rw = ow + 8;
+      }
+      const w = Math.max(0, w0 - rw);
       const s = Math.min(w / (COLS * CELL), h / (ROWS * CELL), 1.6);
       const q = Math.min((window.devicePixelRatio || 1) * s, 3);
       boardCv.width = Math.round(COLS * CELL * q);
@@ -2615,6 +2762,7 @@ at init and on every language switch. -->
       canHold = true;
       anim = null;
       pendingLock = null;
+      syncHoldBox();
       gameOver = false;
       paused = false;
       comboStreak = 0;
@@ -2724,6 +2872,7 @@ at init and on every language switch. -->
       bestDirty = true;
     }
     function doHold() {
+      if (!holdEnabled) return;
       if (!canHold || !running || paused || gameOver || pendingLock) return;
       logAct("C");
       canHold = false;
@@ -2734,6 +2883,7 @@ at init and on every language switch. -->
         const h = holdType;
         holdType = t2;
         cur = makePiece(h);
+        syncHoldBox();
         if (collide(cur)) {
           endGame();
           return;
@@ -2741,6 +2891,7 @@ at init and on every language switch. -->
         bestDirty = true;
       } else {
         holdType = t2;
+        syncHoldBox();
         spawn();
         canHold = false;
       }
@@ -2879,6 +3030,7 @@ at init and on every language switch. -->
         else if (k === "softdrop") softDrop();
         else if (k === "rotate") tryRotate(1);
         else if (k === "drop") hardDrop();
+        else if (k === "hold") doHold();
         draw();
       });
     });
@@ -3490,9 +3642,11 @@ at init and on every language switch. -->
     detectInitialSeed();
     walletPts = walletLoad();
     streakLoad();
+    optsLoad();
     updateItemUI();
     lang = resolveLang();
     applyI18n();
+    applyOptsUI();
     applyThemeParams(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.themeParams);
     fit();
     draw();
@@ -3672,6 +3826,15 @@ at init and on every language switch. -->
       }),
       replay,
       snapshot,
+      // OWNER LAYOUT WAVE test surface: the persisted options (Hold mode + bonus
+      // rail side), setOpt() as the SAME apply path the settings toggles use
+      // (mid-run hold-OFF clears the slot), and usedHold() - the run's
+      // item-assistance flag derived from the log's "C" hold records (the phase-0
+      // family's hold code; "H" is hard drop). B2 separates pure vs item-assisted
+      // boards by it.
+      opts: () => ({ hold: holdEnabled, side: railSide }),
+      setOpt: setOpts,
+      usedHold: () => actLog.indexOf("C") !== -1,
       queueDbg: () => ({ queue: queue.slice(), bag: bag.slice() }),
       // NEXT audit test surface (owner: «следующая фигура сверху - не должно
       // корраптится»): the slot geometry the NEXT draw most recently recorded.
