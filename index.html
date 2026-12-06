@@ -115,6 +115,14 @@
   .lo-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .lo-row span { color: var(--dim); font-size: 12px; letter-spacing: 1px; font-weight: 700; }
   .lo-row button { padding: 6px 16px !important; font-size: 12px !important; }
+  /* DAILY STREAKS + FREEZE: one compact flex row inside the overlay column
+  (same width budget as .loadout). The buy button is icon-sized; the deny ring
+  repeats at element level so the .secondary border does not outrank it.
+  Transform-free: no layout/scroll impact (zero-scroll invariant). */
+  .streak-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: min(300px, 92%); }
+  .streak-chip { color: var(--accent); font-size: 12px; letter-spacing: 1px; font-weight: 700; }
+  .streak-row .freeze-buy { padding: 4px 12px !important; font-size: 12px !important; }
+  .streak-row .freeze-buy.deny { border-color: #ff5470; box-shadow: 0 0 0 2px rgba(255, 84, 112, .55); }
   .sheet {
     position: fixed; left: 8px; right: 8px; bottom: calc(6px + env(safe-area-inset-bottom));
     z-index: 40; background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
@@ -255,6 +263,16 @@
       <button id="ovBtn">Play</button>
       <button id="ovSprintBtn" class="secondary">Sprint 40L</button>
       <button id="ovDailyBtn" class="secondary">Daily seed</button>
+      <!-- DAILY STREAKS + FREEZE (owner queue 2026-12-06): compact pictogram row
+      right below the Daily button - «🔥 N» streak chip (❄xM appended when
+      charges are held) + the freeze buy control (❄ + live price). Inside the
+      existing overlay column: nothing floats over the board (owner invariant),
+      no text word beyond the pictograms (pictogram-first wave), one 26px row
+      keeps the overlay compact at 360px (zero scroll). -->
+      <div id="ovStreakRow" class="streak-row">
+        <span id="ovStreakChip" class="streak-chip">🔥 0</span>
+        <button id="ovFreezeBuy" class="secondary freeze-buy">❄ 750</button>
+      </div>
       <!-- SETTINGS HUB (owner wave 2026-12-06): lives in the overlay, so it is
       present in the pause overlay too; opens the SAME settings panel as the gear
       (the old "?" entry became the gear - id kept, repurposed) -->
@@ -409,6 +427,17 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // stays 1:1). Default 1.0 keeps wallet==score parity; bounds cap at 1.0 so
     // the tuner can only make earning HARDER, never mint points out of nothing.
     earnMult: 1.0,
+    // DAILY STREAKS + FREEZE (owner queue 2026-12-06, longgame research #2):
+    // retention loop on top of the Daily seed mode. streakFreezeCost is the
+    // earned-point wallet price of ONE freeze charge (a charge bridges exactly
+    // one missed day); streakFreezeCap is the hard cap on held charges;
+    // streakBonus7 pays when the streak count crosses a multiple of
+    // milestoneEvery; milestoneEvery is that period (default: every 7 days).
+    // Every economy constant is a knob - no literal prices/amounts in the logic.
+    streakFreezeCost: 750,
+    streakFreezeCap: 3,
+    streakBonus7: 700,
+    milestoneEvery: 7,
   });
   // Declared perturbation bounds: the tuner (tune.js) stays inside these; the
   // registry itself only declares them, it never enforces them at runtime.
@@ -421,6 +450,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     itemBombCap: [1, 5], itemCutterCap: [1, 3],
     priceScoreStep: [1000, 100000], priceStepMult: [0, 2],
     earnMult: [0.25, 1.0],
+    streakFreezeCost: [250, 3000], streakFreezeCap: [1, 5],
+    streakBonus7: [0, 3000], milestoneEvery: [3, 14],
   });
   // Live state: session-scoped overrides for tests/sims. Production never
   // writes here: defaults === KNOBS until __tetris.tune() says otherwise.
@@ -726,7 +757,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     "settings.btnTitle": { ru: "Настройки: помощь, язык и опции", en: "Settings: help, language and options", uk: "Налаштування: допомога, мова та опції", de: "Einstellungen: Hilfe, Sprache und Optionen", fr: "Paramètres : aide, langue et options", es: "Ajustes: ayuda, idioma y opciones", pt: "Configurações: ajuda, idioma e opções", tr: "Ayarlar: yardım, dil ve seçenekler", zh: "设置：帮助、语言和选项", ja: "設定：ヘルプ、言語、オプション", it: "Impostazioni: guida, lingua e opzioni" },
     "settings.btn": { ru: "НАСТРОЙКИ", en: "SETTINGS", uk: "НАЛАШТУВАННЯ", de: "EINSTELLUNGEN", fr: "PARAMÈTRES", es: "AJUSTES", pt: "CONFIGURAÇÕES", tr: "AYARLAR", zh: "设置", ja: "設定", it: "IMPOSTAZIONI" },
     "settings.optionsT": { ru: "Опции", en: "Options", uk: "Опції", de: "Optionen", fr: "Options", es: "Opciones", pt: "Opções", tr: "Seçenekler", zh: "选项", ja: "オプション", it: "Opzioni" },
-    "settings.options": { ru: "Здесь появятся выбор ориентации и другие настройки игры. Пока что все управление и правила - в разделах выше.", en: "Orientation and other game settings will live here. Until then, every control and rule is in the sections above.", uk: "Тут з'явиться вибір орієнтації та інші налаштування гри. Поки що все керування і правила - у розділах вище.", de: "Hier erscheinen Ausrichtung und weitere Spieleinstellungen. Bis dahin findest du Steuerung und Regeln in den Abschnitten oben.", fr: "L'orientation et d'autres paramètres de jeu seront ici. En attendant, toutes les commandes et règles sont dans les sections ci-dessus.", es: "Aquí estarán la orientación y otros ajustes del juego. Mientras tanto, todos los controles y reglas están en las secciones de arriba.", pt: "Aqui ficarão a orientação e outras configurações do jogo. Enquanto isso, todos os controles e regras estão nas seções acima.", tr: "Yön seçimi ve diğer oyun ayarları burada olacak. O zamana kadar tüm kontroller ve kurallar yukarıdaki bölümlerde.", zh: "方向选择和其他游戏设置将放在这里。在此之前，所有控制和规则都在上面的章节中。", ja: "画面の向きなどのゲーム設定はここに用意されます。それまでは、操作方法とルールは上の各セクションにあります。", it: "Qui trovati l'orientamento e altre impostazioni di gioco. Intanto, comandi e regole sono nelle sezioni sopra." }
+    "settings.options": { ru: "Здесь появятся выбор ориентации и другие настройки игры. Пока что все управление и правила - в разделах выше.", en: "Orientation and other game settings will live here. Until then, every control and rule is in the sections above.", uk: "Тут з'явиться вибір орієнтації та інші налаштування гри. Поки що все керування і правила - у розділах вище.", de: "Hier erscheinen Ausrichtung und weitere Spieleinstellungen. Bis dahin findest du Steuerung und Regeln in den Abschnitten oben.", fr: "L'orientation et d'autres paramètres de jeu seront ici. En attendant, toutes les commandes et règles sont dans les sections ci-dessus.", es: "Aquí estarán la orientación y otros ajustes del juego. Mientras tanto, todos los controles y reglas están en las secciones de arriba.", pt: "Aqui ficarão a orientação e outras configurações do jogo. Enquanto isso, todos os controles e regras estão nas seções acima.", tr: "Yön seçimi ve diğer oyun ayarları burada olacak. O zamana kadar tüm kontroller ve kurallar yukarıdaki bölümlerde.", zh: "方向选择和其他游戏设置将放在这里。在此之前，所有控制和规则都在上面的章节中。", ja: "画面の向きなどのゲーム設定はここに用意されます。それまでは、操作方法とルールは上の各セクションにあります。", it: "Qui trovati l'orientamento e altre impostazioni di gioco. Intanto, comandi e regole sono nelle sezioni sopra." },
+    // DAILY STREAKS + FREEZE (owner queue 2026-12-06): ru/en/uk written properly;
+    // de/fr/es/pt/tr/zh/ja/it are machine-quality (accepted starter-set policy,
+    // same disclosure as the settings-hub keys above).
+    "streak.title": { ru: "Серия дней", en: "daily streak", uk: "Серія днів", de: "Tagessträhne", fr: "série quotidienne", es: "racha diaria", pt: "sequência diária", tr: "günlük seri", zh: "每日连续", ja: "連続日数", it: "striscia giornaliera" },
+    "freeze.buy": { ru: "Заморозка: защищает один пропущенный день", en: "Freeze: protects one missed day", uk: "Заморозка: захищає один пропущений день", de: "Freeze: schützt einen verpassten Tag", fr: "Gel : protège un jour manqué", es: "Congelación: protege un día perdido", pt: "Congelamento: protege um dia perdido", tr: "Dondurma: bir kaçırılan günü korur", zh: "冰冻：保护一个错过的日子", ja: "フリーズ：スキップした1日を保護", it: "Gelo: protegge un giorno perso" },
+    "ov.freezeUsed": { ru: "заморозка сберекла серию", en: "freeze used — streak protected", uk: "заморозка зберегла серію", de: "Freeze genutzt — Serie geschützt", fr: "gel utilisé — série protégée", es: "congelación usada — racha protegida", pt: "congelamento usado — sequência protegida", tr: "dondurma kullanıldı — seri korundu", zh: "已用冰冻——连续未断", ja: "フリーズ使用－連続記録維持", it: "gelo usato — striscia protetta" }
   };
   let langManual = null; // manual override: setLang() writes it + localStorage "zellLang"
   function matchLang(code) {
@@ -835,6 +872,12 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     setA("tbDrop", "touch.drop");
     setA("railBomb", "rail.bomb");
     setA("railCutter", "rail.cutter");
+    // DAILY STREAKS + FREEZE: pictogram-first - the chip carries only the
+    // streak title, the buy control its explanation (the price renders live
+    // through updateStreakUI, never through i18n)
+    const stc = g("ovStreakChip"); if (stc) stc.title = t("streak.title");
+    const fb2 = g("ovFreezeBuy");
+    if (fb2) { fb2.title = t("freeze.buy"); if (fb2.setAttribute) fb2.setAttribute("aria-label", t("freeze.buy")); }
     // settings panel sections (the old help sheet: same sections, new title)
     setT("helpTitle", "settings.title");
     setT("helpClose", "help.close");
@@ -1001,6 +1044,117 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     reseed(dailySeedFor(dailyDate));
     start();
     dailyMode = true; // start() clears it: re-arm right after
+  }
+  // ---- DAILY STREAKS + FREEZE (owner queue 2026-12-06, longgame research #2
+  // «остальное из цикла», settled semantics 2026-12-06): a streak counts
+  // consecutive days with a COMPLETED Daily run (completion = a Daily-mode run
+  // reaching game over - the SAME trigger that records dailyBest). State lives
+  // under the guarded localStorage key "zellStreak" with the wallet's
+  // persistence honesty (streakPersistOk mirrors walletPersistOk: true again
+  // only after a SUCCESSFUL save, false whenever a guarded path throws).
+  // EXACTLY-ONCE ledger rules:
+  //  - one completion counts one calendar day: a same-day replay of Daily
+  //    changes nothing (lastDay comparison, no double-count);
+  //  - lastDay == yesterday -> count+1;
+  //  - exactly one missed day (gap 2) -> ONE freeze charge bridges it: charge
+  //    consumed, count CONTINUES from the old count (a charge bridges exactly
+  //    one missed day - an older gap resets even WITH a freeze);
+  //  - older gap -> count resets to 1;
+  //  - every time count crosses a multiple of milestoneEvery the wallet bonus
+  //    streakBonus7 is credited EXACTLY ONCE through the live-earn credit path
+  //    (walletEarnAdd - the same chokepoint every wallet point enters through),
+  //    and only when the day actually counted (same-day replays never pay).
+  // Day math uses the EXISTING dailyDateString() only - no new clock source.
+  const STREAK_KEY = "zellStreak";
+  let streakLastDay = "";   // dailyDateString of the last counted day ("" = none)
+  let streakCount = 0;      // consecutive completed-Daily-day count
+  let streakFreezes = 0;    // freeze charges held (hard cap: knob streakFreezeCap)
+  let streakPersistOk = true; // guarded-storage honesty flag (walletPersistOk pattern)
+  function streakLoad() {
+    try {
+      const v = localStorage.getItem(STREAK_KEY);
+      if (v == null) return; // nothing stored yet: honest default until the first save
+      const o = JSON.parse(v);
+      streakLastDay = (o && typeof o.lastDay === "string") ? o.lastDay : "";
+      streakCount = Math.max(0, Math.floor(Number(o && o.count)) || 0);
+      streakFreezes = Math.max(0, Math.floor(Number(o && o.freezes)) || 0);
+    } catch (e) { streakPersistOk = false; /* guarded: in-memory defaults still rule */ }
+  }
+  function streakSave() {
+    try {
+      localStorage.setItem(STREAK_KEY, JSON.stringify({ lastDay: streakLastDay, count: streakCount, freezes: streakFreezes }));
+      streakPersistOk = true; // a successful save IS the persistence proof
+    } catch (e) { streakPersistOk = false; /* guarded: in-memory value still rules */ }
+  }
+  // gap in calendar days between two YYYYMMDD strings (UTC parse: no DST/tz drift)
+  function streakDayGap(fromDs, toDs) {
+    const p = s => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8));
+    return Math.round((p(toDs) - p(fromDs)) / 86400000);
+  }
+  // THE streak chokepoint: called from endGame's dailyBest recording site (a
+  // completed Daily run) and from the test hook. dayOverride lets scenarios
+  // simulate consecutive days without 7 real runs. Returns what happened -
+  // tests assert on this, the UI reads the state through streakDbg().
+  function countDailyRun(dayOverride) {
+    const ds = String(dayOverride || dailyDateString());
+    const prev = streakCount;
+    const res = { day: ds, counted: false, count: prev, freezeUsed: false, milestone: false };
+    if (ds === streakLastDay) return res; // exactly-once per calendar day
+    let gap = Infinity;
+    if (streakLastDay) gap = streakDayGap(streakLastDay, ds);
+    let next = 1; // default: a fresh streak (first day, or a gap too old to bridge)
+    if (streakLastDay && gap === 1) next = prev + 1; // yesterday counted: continue
+    else if (streakLastDay && gap === 2 && streakFreezes > 0) {
+      // exactly one missed day: ONE charge bridges it and the count continues
+      streakFreezes--;
+      res.freezeUsed = true;
+      next = prev + 1;
+    }
+    res.counted = true;
+    res.count = next;
+    streakCount = next;
+    streakLastDay = ds;
+    // milestone: fire ONLY on an actual crossing of a multiple of
+    // milestoneEvery by a counted day - floor-crossing makes same-day replays
+    // (early return above) and resets mathematically incapable of double-paying
+    const every = Math.max(1, Math.trunc(Number(knob("milestoneEvery"))) || 7);
+    if (Math.floor(next / every) > Math.floor(prev / every)) {
+      res.milestone = true;
+      // live-earn ledger: the bonus enters the wallet EXACTLY ONCE through the
+      // existing credit path (walletEarnAdd is the chokepoint every wallet
+      // point flows through) - never a new balance, never a second credit
+      walletEarnAdd(Math.max(0, Math.floor(Number(knob("streakBonus7"))) || 0));
+      walletFlushSave();
+    }
+    streakSave();
+    updateStreakUI();
+    return res;
+  }
+  // freeze economy: ONE price source (itemPrice-style knob read, rounded to 10
+  // like every other price), funds gate mirrors the items economy exactly -
+  // a refusal NEVER deducts and NEVER opens a menu (owner invariant «бонусы не
+  // должны открывать меню»: the denial is a deny-flash on this button alone).
+  function freezePrice() {
+    return Math.max(10, Math.round(knob("streakFreezeCost") / 10) * 10);
+  }
+  function buyFreeze() {
+    const cap = Math.max(0, Math.trunc(Number(knob("streakFreezeCap"))) || 0);
+    if (streakFreezes >= cap) { flashDeny(freezeBuyEl); return false; } // hard cap refuses
+    const price = freezePrice();
+    if (walletPts < price) { flashDeny(freezeBuyEl); return false; } // funds gate: no partial spend
+    walletPts -= price;
+    walletSave();
+    streakFreezes++;
+    streakSave();
+    updateStreakUI();
+    return true;
+  }
+  // overlay readout: «🔥 N» + «❄xM» (small) when charges are held; the buy
+  // control shows its pictogram + live price (honesty: price visible before tap)
+  function updateStreakUI() {
+    if (streakChipEl) streakChipEl.textContent = "🔥 " + streakCount +
+      (streakFreezes > 0 ? "  ❄x" + streakFreezes : "");
+    if (freezeBuyEl) freezeBuyEl.textContent = "❄ " + fmtPts(freezePrice());
   }
   // grid hash for replay snapshots: FNV-1a over every cell (position-sensitive)
   function gridHash() {
@@ -2389,11 +2543,16 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (dailyMode) {
       // daily run: own separated board (pure) - local per-date best + share line
       dailyBestSave(score);
+      // DAILY STREAKS: the SAME game-over trigger that records dailyBest also
+      // counts the day in the streak ledger (exactly-once per calendar day is
+      // inside countDailyRun - a same-day replay changes nothing)
+      const streakRes = countDailyRun(dailyDate);
       const best = dailyBestLoad();
       ovTitle.textContent = t("ov.dailyComplete");
       if (ovInfo) {
         ovInfo.textContent = t("ov.dailyShare", { date: dailyDate, score }) +
-          (best != null ? " · " + t("ov.bestLower", { n: best }) : "");
+          (best != null ? " · " + t("ov.bestLower", { n: best }) : "") +
+          (streakRes.freezeUsed ? " · " + t("ov.freezeUsed") : "");
         ovInfo.classList.remove("hidden");
       }
     } else if (ovInfo) ovInfo.classList.add("hidden");
@@ -2866,8 +3025,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // deny flash on its rail button - stock stays, target mode never opens.
   // Cutting/blowing air wastes a 4000/1500-point item; the owner's spec is a
   // USEFUL cut ("дырявую... закрытую полость... или самую нижнюю").
-  function denyFlash(kind) {
-    const el = kind === "bomb" ? railBombEl : railCutterEl;
+  // generic deny-flash: lights ANY button with the .deny ring for ~350ms
+  // (rAF-cleared). Extracted from the rail path unchanged; the freeze-buy
+  // control reuses it so every refusal in the game reads the same.
+  function flashDeny(el) {
     if (el && el.classList) {
       el.classList.add("deny");
       const t0 = performance.now();
@@ -2877,6 +3038,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       };
       requestAnimationFrame(step);
     }
+  }
+  function denyFlash(kind) {
+    const el = kind === "bomb" ? railBombEl : railCutterEl;
+    flashDeny(el);
     // items-juice (RefuseNudge): the BOARD answers a refusal too - a 0.6px 90ms
     // micro-shake plus a single-cycle deny-red flicker (#ff5470, alpha 0.35->0,
     // 250ms) at the default-cursor would-be footprint. FX-gated; the DOM .deny
@@ -3162,6 +3327,9 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // persistence warning: visible ONLY while the guarded storage state is bad
     if (walletWarnOvEl) walletWarnOvEl.classList.toggle("hidden", walletPersistOk);
     if (walletWarnSheetEl) walletWarnSheetEl.classList.toggle("hidden", walletPersistOk);
+    // DAILY STREAKS + FREEZE: the streak chip + freeze price ride this ONE
+    // update path too (every earn/buy/spend re-renders them; no second timer)
+    updateStreakUI();
   }
   function toggleItemSheet() {
     if (!itemSheetEl) return;
@@ -3243,6 +3411,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   }
   if (railBombEl) railBombEl.addEventListener("click", () => railTap("bomb"));
   if (railCutterEl) railCutterEl.addEventListener("click", () => railTap("cutter"));
+  // DAILY STREAKS + FREEZE: overlay chip + buy control next to the Daily row.
+  // Every lookup guarded like the rest of the item UI; the buy control opens
+  // NO menu (owner invariant «бонусы не должны открывать меню») - a refusal is
+  // a deny-flash on the button itself (buyFreeze -> flashDeny).
+  const streakChipEl = document.getElementById("ovStreakChip");
+  const freezeBuyEl = document.getElementById("ovFreezeBuy");
+  if (freezeBuyEl) freezeBuyEl.addEventListener("click", () => buyFreeze());
 
   grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
   cur = null; bag = []; queue = [];
@@ -3251,6 +3426,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   detectInitialSeed();
   // wallet: load the persistent earned-point balance once at init (guarded)
   walletPts = walletLoad();
+  // streaks: load the persistent streak ledger once at init (same guarded pattern)
+  streakLoad();
   updateItemUI();
   // i18n: resolve the language once at init and bind EVERY DOM string through t()
   lang = resolveLang();
@@ -3348,6 +3525,22 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     dailySeed: () => dailySeedFor(dailyDateString()),
     dailyDateStr: dailyDateString,
     dailyBest: () => dailyBestLoad(),
+    // DAILY STREAKS + FREEZE test surface: streakDbg() snapshots the ledger +
+    // persistence honesty; setStreak({...}) seeds scenarios (mirrors setWallet);
+    // buyFreeze() and countDailyRun(dayOverride) are the test entry points -
+    // the game-over path calls countDailyRun internally, so scenarios simulate
+    // consecutive days without playing 7 real runs.
+    streakDbg: () => ({ lastDay: streakLastDay, count: streakCount, freezes: streakFreezes, persisted: streakPersistOk }),
+    setStreak: (o) => {
+      const src = (o && typeof o === "object") ? o : {};
+      streakLastDay = typeof src.lastDay === "string" ? src.lastDay : "";
+      streakCount = Math.max(0, Math.floor(Number(src.count)) || 0);
+      streakFreezes = Math.max(0, Math.floor(Number(src.freezes)) || 0);
+      streakSave();
+      updateStreakUI();
+    },
+    buyFreeze,
+    countDailyRun,
     // presentation-only test hooks: fxSet/setFx scale the effect amplitude scalar
     // (1 = full, 0 = none). They never touch logic state - the suite uses them to
     // prove the juice layer cannot change grid/score/lines.
