@@ -586,35 +586,39 @@ at init and on every language switch. -->
     streakBonus7: [0, 3e3],
     milestoneEvery: [3, 14]
   });
-  var knobState = Object.assign({}, KNOBS);
+  function createKnobs(overrides) {
+    const next = Object.assign({}, KNOBS);
+    if (overrides && typeof overrides === "object") {
+      for (const k of Object.keys(overrides)) {
+        if (!(k in KNOBS)) continue;
+        const v = Number(overrides[k]);
+        if (isFinite(v)) next[k] = v;
+      }
+    }
+    return Object.freeze(next);
+  }
+  var currentKnobs = createKnobs();
   function knob(name) {
-    return knobState[name];
+    return currentKnobs[name];
   }
   function dropCadence(lv) {
     return Math.max(knob("dropFloor"), knob("dropStart") - (lv - 1) * knob("dropPerLevel"));
   }
-  function tuneApply(ov) {
-    const applied = [], ignored = [];
-    if (ov && typeof ov === "object") {
-      for (const k of Object.keys(ov)) {
-        if (!(k in KNOBS)) {
-          ignored.push(k);
-          continue;
-        }
-        const v = Number(ov[k]);
-        if (!isFinite(v)) {
-          ignored.push(k);
-          continue;
-        }
-        knobState[k] = v;
-        applied.push(k);
+  var dropTickCache = /* @__PURE__ */ new Map();
+  function dropTicksFor(intervalMs, dtMs) {
+    const key = dtMs + "|" + intervalMs;
+    const hit = dropTickCache.get(key);
+    if (hit !== void 0) return hit;
+    let acc = 0, ticks = Infinity;
+    for (let n = 1; n <= 1e8; n++) {
+      acc += dtMs;
+      if (acc > intervalMs) {
+        ticks = n;
+        break;
       }
     }
-    return { applied, ignored, knobs: Object.assign({}, knobState) };
-  }
-  function tuneResetAll() {
-    knobState = Object.assign({}, KNOBS);
-    return Object.assign({}, knobState);
+    dropTickCache.set(key, ticks);
+    return ticks;
   }
   var SCORE = Object.freeze({
     clear: Object.freeze([0, 100, 300, 500, 800]),
@@ -640,17 +644,6 @@ at init and on every language switch. -->
     levelLines: 10
     // level up every 10 lines
   });
-  function deriveDateSeed() {
-    let t = Date.now();
-    t = Math.imul(t ^ t >>> 16, 2246822507);
-    t = Math.imul(t ^ t >>> 13, 3266489909);
-    return (t ^ t >>> 16) >>> 0;
-  }
-  function dailyDateString() {
-    const d = /* @__PURE__ */ new Date();
-    const p = (n) => String(n).padStart(2, "0");
-    return "" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate());
-  }
   function dailySeedFor(ds) {
     let h = 2166136261;
     for (let i = 0; i < ds.length; i++) {
@@ -658,10 +651,6 @@ at init and on every language switch. -->
       h = Math.imul(h, 16777619);
     }
     return h >>> 0;
-  }
-  function streakDayGap(fromDs, toDs) {
-    const p = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8));
-    return Math.round((p(toDs) - p(fromDs)) / 864e5);
   }
   function freezePrice() {
     return Math.max(10, Math.round(knob("streakFreezeCost") / 10) * 10);
@@ -682,6 +671,927 @@ at init and on every language switch. -->
     const s = Math.round(n / 1e3 * 10) / 10;
     return (s % 1 === 0 ? s.toFixed(0) : s.toFixed(1)) + "k";
   }
+  function gridHash(grid) {
+    let h = 2166136261;
+    for (let y = 0; y < ROWS; y++)
+      for (let x = 0; x < COLS; x++) {
+        const v = grid[y][x];
+        const s = v === null || v === void 0 ? "." : String(v);
+        for (let i = 0; i < s.length; i++) {
+          h ^= s.charCodeAt(i) + y * 31 + x;
+          h = Math.imul(h, 16777619);
+        }
+      }
+    return (h >>> 0).toString(16);
+  }
+  function collideAt(grid, m, px, py) {
+    for (let y = 0; y < m.length; y++)
+      for (let x = 0; x < m[y].length; x++) {
+        if (!m[y][x]) continue;
+        const nx = px + x, ny = py + y;
+        if (nx < 0 || nx >= COLS || ny >= ROWS) return true;
+        if (ny >= 0 && grid[ny][nx]) return true;
+      }
+    return false;
+  }
+  function dropY(grid, m, x, y) {
+    let dy = 0;
+    while (!collideAt(grid, m, x, y + dy + 1)) dy++;
+    return y + dy;
+  }
+  function fullRows(grid) {
+    const full = [];
+    for (let y = 0; y < ROWS; y++) if (grid[y].every((v) => v)) full.push(y);
+    return full;
+  }
+  function scorePlacement(grid, m, px, py) {
+    const g = grid.map((r) => r.slice());
+    for (let y = 0; y < m.length; y++)
+      for (let x = 0; x < m[y].length; x++)
+        if (m[y][x] && py + y >= 0 && py + y < ROWS) g[py + y][px + x] = 1;
+    let cleared = 0;
+    for (let y = ROWS - 1; y >= 0; y--) if (g[y].every((v) => v)) {
+      g.splice(y, 1);
+      g.unshift(Array(COLS).fill(0));
+      cleared++;
+      y++;
+    }
+    let agg = 0, holes = 0, bump = 0;
+    const hs = [];
+    for (let x = 0; x < COLS; x++) {
+      let h = 0;
+      for (let y = 0; y < ROWS; y++) if (g[y][x]) {
+        h = ROWS - y;
+        break;
+      }
+      hs.push(h);
+      agg += h;
+      for (let y = ROWS - h; y < ROWS; y++) if (!g[y][x]) holes++;
+    }
+    for (let x = 0; x < COLS - 1; x++) bump += Math.abs(hs[x] - hs[x + 1]);
+    return knob("wClear") * cleared - knob("wAgg") * agg - knob("wHoles") * holes - knob("wBump") * bump;
+  }
+
+  // src/clock.js
+  function deriveDateSeed(now) {
+    let t = now === void 0 ? Date.now() : +now;
+    t = Math.imul(t ^ t >>> 16, 2246822507);
+    t = Math.imul(t ^ t >>> 13, 3266489909);
+    return (t ^ t >>> 16) >>> 0;
+  }
+  function dailyDateString(now) {
+    const d = now === void 0 ? /* @__PURE__ */ new Date() : now;
+    const p = (n) => String(n).padStart(2, "0");
+    return "" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate());
+  }
+  function streakDayGap(fromDs, toDs) {
+    const p = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8));
+    return Math.round((p(toDs) - p(fromDs)) / 864e5);
+  }
+
+  // src/sim/rng.js
+  function rngNext(S) {
+    ensureStreams(S);
+    S.rngState = S.rngState + 1831565813 | 0;
+    let t = S.rngState;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t = Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  }
+  function refillBag(S) {
+    const b = TYPES.slice();
+    for (let i = b.length - 1; i > 0; i--) {
+      const j = Math.floor(rngNext(S) * (i + 1));
+      [b[i], b[j]] = [b[j], b[i]];
+    }
+    S.bag = S.bag.concat(b);
+  }
+  function takeFromBag(S) {
+    if (S.bag.length < 7) refillBag(S);
+    return S.bag.shift();
+  }
+  function reseed(S, s) {
+    const n = Number(s);
+    S.seed = (isFinite(n) ? Math.trunc(n) : 0) >>> 0;
+    S.seedSource = "reseed";
+    S.rngState = S.seed | 0;
+    S.bag = [];
+    S.queue = [];
+    initStreams(S);
+    for (let i = 0; i < 3; i++) S.queue.push(takeFromBag(S));
+  }
+  function derive(seed, n) {
+    let h = Math.imul(seed | 0, 2654435761) ^ Math.imul(n | 0, 2246822507) | 0;
+    h = Math.imul(h ^ h >>> 16, 2246822519) ^ Math.imul(h >>> 13, 3266489917);
+    h = (h ^ h >>> 16) >>> 0;
+    let state = h | 0;
+    return {
+      next() {
+        state = state + 1831565813 | 0;
+        let t = state;
+        t = Math.imul(t ^ t >>> 15, t | 1);
+        t = Math.imul(t ^ t >>> 7, t | 61);
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+      }
+    };
+  }
+  function initStreams(S) {
+    S.rng = {
+      drops: derive(S.seed | 0, 1),
+      specials: derive(S.seed | 0, 2),
+      kaiju: derive(S.seed | 0, 3)
+    };
+  }
+  function ensureStreams(S) {
+    if (!S.rng) initStreams(S);
+  }
+
+  // src/sim/ecs.js
+  function createWorld() {
+    return { nextId: 1, stores: {} };
+  }
+  function spawn(w) {
+    return w.nextId++;
+  }
+  function add(w, id, comp, data) {
+    let s = w.stores[comp];
+    if (!s) s = w.stores[comp] = { dense: [], data: [], index: /* @__PURE__ */ new Map() };
+    const pos = s.index.get(id);
+    if (pos !== void 0) {
+      s.data[pos] = data;
+      return;
+    }
+    s.index.set(id, s.dense.length);
+    s.dense.push(id);
+    s.data.push(data);
+  }
+  function remove(w, id, comp) {
+    const s = w.stores[comp];
+    if (!s) return;
+    const pos = s.index.get(id);
+    if (pos === void 0) return;
+    const last = s.dense.length - 1;
+    if (pos !== last) {
+      const movedId = s.dense[last];
+      s.dense[pos] = movedId;
+      s.data[pos] = s.data[last];
+      s.index.set(movedId, pos);
+    }
+    s.dense.pop();
+    s.data.pop();
+    s.index.delete(id);
+  }
+  function despawn(w, id) {
+    const names = Object.keys(w.stores).sort();
+    for (const name of names) remove(w, id, name);
+  }
+  function has(w, id, comp) {
+    const s = w.stores[comp];
+    return !!s && s.index.has(id);
+  }
+  function get(w, id, comp) {
+    const s = w.stores[comp];
+    if (!s) return void 0;
+    const pos = s.index.get(id);
+    return pos === void 0 ? void 0 : s.data[pos];
+  }
+  function query(w, ...comps) {
+    if (comps.length === 0) return [];
+    let cand = null;
+    for (const c of comps) {
+      const s = w.stores[c];
+      if (!s) return [];
+      if (!cand || s.dense.length < cand.dense.length) cand = s;
+    }
+    const out = [];
+    for (let i = 0; i < cand.dense.length; i++) {
+      const id = cand.dense[i];
+      let alive = true;
+      for (const c of comps) {
+        if (!w.stores[c].index.has(id)) {
+          alive = false;
+          break;
+        }
+      }
+      if (alive) out.push(id);
+    }
+    out.sort((a, b) => a - b);
+    return out;
+  }
+
+  // src/sim/board.js
+  function emit(S, type, data) {
+    S.events.push({ type, data });
+  }
+  function isDepth(S) {
+    return !S.autoMode;
+  }
+  function placeCell(S, idx, kind) {
+    let id = S.cells[idx];
+    if (id) add(S.world, id, "Block", { kind });
+    else {
+      id = spawn(S.world);
+      add(S.world, id, "Pos", { x: idx % COLS, y: (idx - idx % COLS) / COLS });
+      add(S.world, id, "Block", { kind });
+      S.cells[idx] = id;
+    }
+    return id;
+  }
+  function cellKindAt(S, x, y) {
+    if (x < 0 || x >= COLS || y < 0 || y >= ROWS) return null;
+    const id = S.cells[y * COLS + x];
+    if (!id) return null;
+    const b = get(S.world, id, "Block");
+    return b ? b.kind : null;
+  }
+  function gridView(S) {
+    const out = [];
+    for (let y = 0; y < ROWS; y++) {
+      const row = new Array(COLS);
+      const base = y * COLS;
+      for (let x = 0; x < COLS; x++) {
+        const id = S.cells[base + x];
+        row[x] = id ? get(S.world, id, "Block").kind : null;
+      }
+      out.push(row);
+    }
+    return out;
+  }
+  function moveCell(S, fromIdx, toIdx) {
+    const id = S.cells[fromIdx];
+    S.cells[fromIdx] = 0;
+    S.cells[toIdx] = id;
+    if (id) {
+      const p = get(S.world, id, "Pos");
+      if (p) {
+        p.x = toIdx % COLS;
+        p.y = (toIdx - toIdx % COLS) / COLS;
+      }
+      if (fromIdx !== toIdx) emit(S, "cellMoved", { id, from: fromIdx, to: toIdx });
+    }
+    return id;
+  }
+  function destroyCell(S, idx, cause) {
+    const id = S.cells[idx];
+    if (!id) return null;
+    const kind = get(S.world, id, "Block").kind;
+    despawn(S.world, id);
+    S.cells[idx] = 0;
+    emit(S, "cellDestroyed", { id, x: idx % COLS, y: (idx - idx % COLS) / COLS, kind, cause });
+    return kind;
+  }
+  function detectTspinLock(S) {
+    if (!isDepth(S) || S.cur.type !== "T" || !S.rotFlag) return false;
+    const cx = S.cur.x + 1, cy = S.cur.y + 1;
+    let corners = 0;
+    for (let dy = -1; dy <= 1; dy += 2)
+      for (let dx = -1; dx <= 1; dx += 2) {
+        const nx = cx + dx, ny = cy + dy;
+        if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS && cellKindAt(S, nx, ny)) corners++;
+      }
+    return corners >= 3;
+  }
+  function stampPiece(S) {
+    S.cur.m.forEach((row, y) => row.forEach((v, x) => {
+      if (v && S.cur.y + y >= 0) placeCell(S, (S.cur.y + y) * COLS + (S.cur.x + x), S.cur.c);
+    }));
+  }
+  function lockSim(S) {
+    const tspinLock = detectTspinLock(S);
+    stampPiece(S);
+    const full = fullRows(gridView(S));
+    emit(S, "lock", full);
+    if (full.length && isDepth(S)) S.comboStreak++;
+    else S.comboStreak = 0;
+    return { full, tspinLock };
+  }
+  function landAndLockSim(S) {
+    S.cur.y = dropY(gridView(S), S.cur.m, S.cur.x, S.cur.y);
+    return lockSim(S);
+  }
+  function startClearSim(S, rows, tspin, parts, simDt) {
+    const n = rows.length;
+    S.anim = { rows, n, t: 0, dur: 320 + n * 110, ticksLeft: Math.ceil((320 + n * 110) / simDt), parts, tspin: !!tspin, depth: isDepth(S) };
+  }
+  function removeRows(S, rows) {
+    rows.slice().sort((a, b) => a - b).forEach((y) => {
+      for (let x = 0; x < COLS; x++) destroyCell(S, y * COLS + x, "clear");
+      for (let x = 0; x < COLS; x++)
+        for (let ry = y - 1; ry >= 0; ry--)
+          moveCell(S, ry * COLS + x, (ry + 1) * COLS + x);
+    });
+  }
+  function applyClearSim(S) {
+    removeRows(S, S.anim.rows);
+    S.collapseTicks = Math.max(0, (S.rules && S.rules.collapseTicks) | 0);
+    S.lines += S.anim.n;
+    const scoreBefore = S.score;
+    const lvAtScore = S.level;
+    const tspinClear = S.anim.depth && S.anim.tspin && S.anim.n >= 1 && S.anim.n <= 3;
+    const difficult = S.anim.depth && (S.anim.n === 4 || tspinClear);
+    const b2bApplied = difficult && S.b2bStreak > 0;
+    let base = SCORE.clear[S.anim.n];
+    if (tspinClear) base = SCORE.tspin[S.anim.n];
+    let clearScore = base * (lvAtScore + 1);
+    if (b2bApplied) clearScore = Math.floor((clearScore * Math.round(SCORE.b2bMult * 2) + 1) / 2);
+    S.b2bStreak = difficult ? S.b2bStreak + 1 : 0;
+    S.score += clearScore;
+    let perfectClear = false;
+    if (S.anim.depth) {
+      const comboCount = S.comboStreak - 1;
+      if (comboCount > 0) S.score += SCORE.combo * comboCount * (lvAtScore + 1);
+      if (tspinClear) S.tspinCount++;
+      if (gridView(S).every((row) => row.every((v) => !v))) {
+        S.score += SCORE.perfectClear[S.anim.n] * (lvAtScore + 1);
+        S.pcCount++;
+        perfectClear = true;
+      }
+    }
+    return { scoreBefore, tspinClear, b2bApplied, perfectClear };
+  }
+  function levelUpCheckSim(S) {
+    const nl = Math.floor(S.lines / SCORE.levelLines) + 1;
+    if (nl > S.level) {
+      S.level = nl;
+      S.dropInterval = dropCadence(nl);
+      emit(S, "levelUp", nl);
+      return true;
+    }
+    return false;
+  }
+  function emitClearEvent(S, meta) {
+    emit(S, "clear", { scoreBefore: meta.scoreBefore, tspinClear: meta.tspinClear, b2bApplied: meta.b2bApplied });
+  }
+  function compactColumn(S, cx) {
+    let fell = 0, write = ROWS - 1;
+    for (let y = ROWS - 1; y >= 0; y--) {
+      const id = S.cells[y * COLS + cx];
+      const v = id ? get(S.world, id, "Block").kind : null;
+      if (v) {
+        moveCell(S, y * COLS + cx, write * COLS + cx);
+        write--;
+        fell++;
+      }
+    }
+    return fell;
+  }
+  function checkMirror(S) {
+    const w = S.world, cells = S.cells;
+    if (!w || !cells) return null;
+    for (let idx = 0; idx < ROWS * COLS; idx++) {
+      const id = cells[idx];
+      if (!id) continue;
+      if (!has(w, id, "Pos") || !has(w, id, "Block"))
+        return `entity ${id} at cells[${idx}] is missing Pos/Block`;
+      const p = get(w, id, "Pos");
+      const x = idx % COLS, y = (idx - idx % COLS) / COLS;
+      if (p.x !== x || p.y !== y) return `entity ${id} Pos (${p.x},${p.y}) != cells slot (${x},${y})`;
+    }
+    for (const id of query(w, "Pos", "Block")) {
+      const p = get(w, id, "Pos");
+      if (p.x < 0 || p.x >= COLS || p.y < 0 || p.y >= ROWS)
+        return `entity ${id} Pos (${p.x},${p.y}) is out of bounds`;
+      if (cells[p.y * COLS + p.x] !== id)
+        return `entity ${id} Pos (${p.x},${p.y}) is not reflected in S.cells`;
+    }
+    return null;
+  }
+
+  // src/sim/items.js
+  function emit2(S, type, data) {
+    S.events.push({ type, data });
+  }
+  function bottomCavityRow(S) {
+    const g = gridView(S);
+    for (let y = ROWS - 1; y >= 2; y--) {
+      const row = g[y];
+      let x = 0;
+      while (x < COLS) {
+        if (row[x]) {
+          x++;
+          continue;
+        }
+        let b = x;
+        while (b < COLS && !row[b]) b++;
+        if (x > 0 && b < COLS) return y;
+        x = b;
+      }
+    }
+    return -1;
+  }
+  function bottomHoleyRow(S) {
+    const g = gridView(S);
+    for (let y = ROWS - 1; y >= 2; y--)
+      if (g[y].some((v) => v) && g[y].some((v) => !v)) return y;
+    return -1;
+  }
+  function itemTargetRow(S) {
+    const cav = bottomCavityRow(S);
+    if (cav >= 0) return cav;
+    const holey = bottomHoleyRow(S);
+    if (holey >= 0) return holey;
+    const g = gridView(S);
+    for (let y = ROWS - 1; y >= 0; y--) if (g[y].some((v) => v)) return y;
+    return -1;
+  }
+  function itemDefaultCursor(S, kind) {
+    const y = itemTargetRow(S);
+    if (y < 0) return { x: 4, y: ROWS - 1 };
+    if (kind === "cutter") return { x: 0, y };
+    const x = gridView(S)[y].findIndex((v) => !v);
+    if (x >= 0) return { x, y };
+    return { x: 4, y: ROWS - 1 };
+  }
+  function itemCursorClamp(x, y, kind) {
+    const kx = COLS - 1;
+    return {
+      x: Math.min(Math.max(0, Math.trunc(x) || 0), kx),
+      y: Math.min(Math.max(0, Math.trunc(y) || 0), ROWS - 1)
+    };
+  }
+  function itemPreviewCells(S) {
+    if (!S.itemTarget || !S.itemCursor) return [];
+    const out = [];
+    const { x, y } = S.itemCursor;
+    if (S.itemTarget === "bomb") {
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS) out.push({ x: nx, y: ny });
+        }
+    } else {
+      for (let nx = 0; nx < COLS; nx++) out.push({ x: nx, y });
+    }
+    return out;
+  }
+  function setItemCursorSim(S, x, y, log) {
+    if (!S.itemTarget) return false;
+    S.itemCursor = itemCursorClamp(x, y, S.itemTarget);
+    log("c:" + S.itemCursor.x + "," + S.itemCursor.y);
+    return true;
+  }
+  function moveItemCursorSim(S, dx, dy, log) {
+    if (!S.itemTarget) return false;
+    S.itemCursor = itemCursorClamp(S.itemCursor.x + dx, S.itemCursor.y + dy, S.itemTarget);
+    log("c:" + S.itemCursor.x + "," + S.itemCursor.y);
+    return true;
+  }
+  function cancelItemTargetSim(S, log, deps) {
+    if (!S.itemTarget) return false;
+    if (S.itemTarget === "bomb") S.stockB++;
+    else S.stockC++;
+    S.itemTarget = null;
+    S.itemCursor = null;
+    if (deps.ui) deps.ui();
+    log("X");
+    return true;
+  }
+  function useItemSim(S, kind, log, deps) {
+    if (S.itemTarget) return false;
+    if (!S.running || S.paused || S.gameOver || S.anim || S.pendingLock) return false;
+    const have = kind === "bomb" ? S.stockB : kind === "cutter" ? S.stockC : 0;
+    if (have <= 0) return false;
+    if (itemTargetRow(S) < 0) {
+      emit2(S, "deny", kind);
+      return false;
+    }
+    if (kind === "bomb") S.stockB--;
+    else S.stockC--;
+    S.itemTarget = kind;
+    S.itemCursor = itemDefaultCursor(S, kind);
+    log("U:" + kind);
+    emit2(S, "itemArm");
+    if (deps.ui) deps.ui();
+    return true;
+  }
+  function applyItemEffectSim(S, kind) {
+    const cells = itemPreviewCells(S);
+    const removed = [];
+    const cols = /* @__PURE__ */ new Set();
+    for (const c of cells) {
+      const v = destroyCell(S, c.y * COLS + c.x, kind);
+      if (v) removed.push({ x: c.x, y: c.y, c: v });
+      cols.add(c.x);
+    }
+    let x0 = COLS, y0 = ROWS, x1 = -1, y1 = -1;
+    for (const c of cells) {
+      if (c.x < x0) x0 = c.x;
+      if (c.x > x1) x1 = c.x;
+      if (c.y < y0) y0 = c.y;
+      if (c.y > y1) y1 = c.y;
+    }
+    const bomb = kind === "bomb" && x1 >= x0;
+    const cut = kind === "cutter" && y1 >= y0;
+    const wobble = [];
+    if (cut) for (const cx of cols) {
+      let fell = 0;
+      for (let y = 0; y < y0; y++) if (cellKindAt(S, cx, y)) fell++;
+      if (fell > 0) wobble.push({ cx, fell });
+    }
+    for (const cx of cols) compactColumn(S, cx);
+    const liftG = gridView(S);
+    if (S.cur && collideAt(liftG, S.cur.m, S.cur.x, S.cur.y)) {
+      let guard = 0;
+      while (collideAt(liftG, S.cur.m, S.cur.x, S.cur.y) && guard++ < ROWS * 2) S.cur.y--;
+    }
+    emit2(S, "itemHit", {
+      kind,
+      removed,
+      bomb,
+      cut,
+      bbox: { x0, y0, x1, y1 },
+      // debris family epicenter: bomb = radial shatter from the bbox center,
+      // cutter = sideways slivers (no epicenter)
+      epx: bomb ? (x0 + x1) / 2 : 0,
+      epy: bomb ? (y0 + y1) / 2 : 0,
+      wobble
+    });
+  }
+  function confirmItemTargetSim(S, log, deps) {
+    if (!S.itemTarget) return false;
+    applyItemEffectSim(S, S.itemTarget);
+    S.itemTarget = null;
+    S.itemCursor = null;
+    if (deps.ui) deps.ui();
+    log("F");
+    return true;
+  }
+  function railTapSim(S, kind, log, deps) {
+    if (S.itemTarget === kind) {
+      cancelItemTargetSim(S, log, deps);
+      return "cancel";
+    }
+    const have = kind === "bomb" ? S.stockB : S.stockC;
+    if (have > 0) {
+      if (useItemSim(S, kind, log, deps)) return "used";
+      emit2(S, "deny", kind);
+      return "denied-use";
+    }
+    const cap = kind === "bomb" ? deps.itemCap.bomb : deps.itemCap.cutter;
+    if (have >= cap) {
+      emit2(S, "deny", kind);
+      return "denied-cap";
+    }
+    const price = deps.itemPrice(kind);
+    if (!deps.walletSpend(price, "quickbuy:" + kind)) {
+      emit2(S, "deny", kind);
+      return "denied-funds";
+    }
+    if (kind === "bomb") S.stockB = 1;
+    else S.stockC = 1;
+    if (deps.ui) deps.ui();
+    log("q:" + kind);
+    if (useItemSim(S, kind, log, deps)) return "used-quick";
+    if (kind === "bomb") S.stockB = 0;
+    else S.stockC = 0;
+    deps.walletCredit(price, "refund");
+    deps.walletSave();
+    emit2(S, "deny", kind);
+    return "rolled-back";
+  }
+  function holdSim(S, log, deps) {
+    if (!S.running || S.paused || S.gameOver || S.anim || !S.cur) return "idle";
+    if (!S.canHold || !S.running || S.paused || S.gameOver || S.pendingLock) {
+      emit2(S, "denyHold");
+      return "denied";
+    }
+    log("C");
+    S.canHold = false;
+    const t = S.cur.type;
+    S.manualRot = false;
+    S.rotFlag = false;
+    if (S.holdType) {
+      const h = S.holdType;
+      S.holdType = t;
+      S.cur = deps.makePiece(h);
+      deps.syncHoldBox();
+      if (deps.collide(S.cur)) {
+        deps.endGame();
+        return "topped";
+      }
+      return "swapped";
+    }
+    S.holdType = t;
+    deps.syncHoldBox();
+    deps.spawn();
+    S.canHold = false;
+    return "held";
+  }
+
+  // src/sim/economy.js
+  function runScore(S) {
+    return S.running ? S.score : 0;
+  }
+  function itemPrice(S, kind) {
+    const base = kind === "bomb" ? knob("itemBombCost") : knob("itemCutterCost");
+    const step = Math.max(1, Math.trunc(knob("priceScoreStep")) || 1);
+    const steps = Math.floor(Math.max(0, runScore(S)) / step);
+    const mP = Math.round(Number(knob("priceStepMult")) * 1e3);
+    const rawM = base * (1e3 + steps * mP);
+    return Math.max(10, Math.floor((rawM + 5e3) / 1e4) * 10);
+  }
+  function walletEarnAdd(S, n, hooks) {
+    hooks.credit(n);
+    if (n > 0) hooks.bumpChip();
+  }
+  function syncWalletEarn(S, hooks) {
+    const delta = S.score - S.walletPaidThisRun;
+    if (delta <= 0) return;
+    S.walletPaidThisRun = S.score;
+    const m = Number(knob("earnMult"));
+    const raw = delta * (isFinite(m) && m >= 0 ? m : 1) + S.walletEarnCarry;
+    const pay = Math.floor(raw);
+    S.walletEarnCarry = raw - pay;
+    if (pay > 0) {
+      hooks.credit(pay);
+      hooks.saveThrottled();
+    }
+  }
+  function buySim(S, kind, n, hooks) {
+    if (kind !== "bomb" && kind !== "cutter") return false;
+    const want = Math.max(0, Math.floor(Number(n)) || 0);
+    if (!want) return false;
+    const have = kind === "bomb" ? S.loadoutB : S.loadoutC;
+    const cap = kind === "bomb" ? knob("itemBombCap") : knob("itemCutterCap");
+    const can = Math.min(want, cap - have);
+    if (can <= 0) return false;
+    const cost = can * itemPrice(S, kind);
+    if (!hooks.walletSpend(cost, "buy:" + kind)) return false;
+    if (kind === "bomb") S.loadoutB += can;
+    else S.loadoutC += can;
+    hooks.ui();
+    hooks.logBuy("b:" + kind + ":" + can);
+    return true;
+  }
+  function buyFreezeSim(S, freezes, hooks) {
+    const cap = Math.max(0, Math.trunc(Number(knob("streakFreezeCap"))) || 0);
+    if (freezes >= cap) return { ok: false, deny: "cap" };
+    const price = freezePrice();
+    if (!hooks.walletSpend(price, "freeze")) return { ok: false, deny: "funds" };
+    return { ok: true, price };
+  }
+
+  // levels/classic.json
+  var classic_default = {
+    id: "classic",
+    version: 1,
+    boardPreset: "10x20",
+    specials: [],
+    goals: [],
+    boss: null,
+    collapseTicks: 0
+  };
+
+  // levels/sprint.json
+  var sprint_default = {
+    id: "sprint",
+    version: 1,
+    boardPreset: "10x20",
+    specials: [],
+    goals: [],
+    boss: null,
+    collapseTicks: 0
+  };
+
+  // levels/daily.json
+  var daily_default = {
+    id: "daily",
+    version: 1,
+    boardPreset: "10x20",
+    specials: [],
+    goals: [],
+    boss: null,
+    collapseTicks: 0
+  };
+
+  // src/sim/rules.js
+  var LEVEL_RULES = Object.freeze({
+    classic: classic_default,
+    sprint: sprint_default,
+    daily: daily_default
+  });
+  function resolveRules(rulesId) {
+    return Object.prototype.hasOwnProperty.call(LEVEL_RULES, rulesId) ? LEVEL_RULES[rulesId] : LEVEL_RULES.classic;
+  }
+
+  // src/sim/step.js
+  function applyInputs(S, dt, h) {
+    return true;
+  }
+  function collapsing(S, dt, h) {
+    if (S.collapseTicks > 0) {
+      S.collapseTicks -= 1;
+      return false;
+    }
+    return true;
+  }
+  function gravity(S, dt, h) {
+    if (S.pendingLock || S.anim || !S.cur) return true;
+    S.dropTimer += 1;
+    if (S.dropTimer >= dropTicksFor(S.dropInterval, dt)) {
+      S.dropTimer = 0;
+      if (!collideAt(gridView(S), S.cur.m, S.cur.x, S.cur.y + 1)) {
+        S.cur.y++;
+        h.onGravityFall();
+      } else h.gravityLock();
+    }
+    return false;
+  }
+  function glide(S, dt, h) {
+    if (!S.pendingLock) return true;
+    S.pendingLock.ticks -= 1;
+    if (S.pendingLock.ticks <= 0) {
+      h.fxTrailClear();
+      S.pendingLock = null;
+      h.commitGlideLock();
+    }
+    return false;
+  }
+  function lock(S, dt, h) {
+    return true;
+  }
+  function clear(S, dt, h) {
+    if (!S.anim) return true;
+    S.anim.t += dt;
+    const k = Math.min(dt / 16.667, 3);
+    S.anim.parts.forEach((pt) => {
+      pt.x += pt.vx * k;
+      pt.y += pt.vy * k;
+      pt.vy += 0.12 * k;
+      pt.life -= 0.02 * k;
+    });
+    S.anim.ticksLeft -= 1;
+    if (S.anim.ticksLeft <= 0) h.finishClear();
+    return false;
+  }
+  function cascade(S, dt, h) {
+    return true;
+  }
+  function boss(S, dt, h) {
+    return true;
+  }
+  function scoring(S, dt, h) {
+    return true;
+  }
+  function items(S, dt, h) {
+    return true;
+  }
+  function economy(S, dt, h) {
+    return true;
+  }
+  function spawn2(S, dt, h) {
+    return true;
+  }
+  function endCheck(S, dt, h) {
+    return true;
+  }
+  var SYSTEMS = [
+    applyInputs,
+    collapsing,
+    gravity,
+    glide,
+    lock,
+    clear,
+    cascade,
+    boss,
+    scoring,
+    items,
+    economy,
+    spawn2,
+    endCheck
+  ];
+  function simStep(S, dt, h) {
+    if (S.paused || S.gameOver) return;
+    S.simTick += 1;
+    if (S.itemTarget) return;
+    for (let i = 0; i < SYSTEMS.length; i++) {
+      if (!SYSTEMS[i](S, dt, h)) break;
+    }
+  }
+  function applyCode(code, h) {
+    switch (code) {
+      case "L":
+        h.move(-1);
+        break;
+      case "R":
+        h.move(1);
+        break;
+      case "W":
+        h.tryRotate(1);
+        break;
+      case "Q":
+        h.tryRotate(-1);
+        break;
+      case "S":
+        h.softDrop();
+        break;
+      case "H":
+        h.hardDrop();
+        break;
+      case "C":
+        h.doHold();
+        break;
+      case "A":
+        h.toggleAuto();
+        break;
+      case "V":
+        h.toggleSlide();
+        break;
+      case "F":
+        h.confirmItemTarget();
+        break;
+      case "X":
+        h.cancelItemTarget();
+        break;
+      default: {
+        const um = /^(U|q):(bomb|cutter)$/.exec(code);
+        if (um) {
+          if (um[1] === "U") h.useItem(um[2]);
+          else h.railTap(um[2]);
+          break;
+        }
+        const cm = /^c:(-?\d+),(-?\d+)$/.exec(code);
+        if (cm) {
+          h.setItemCursor(Number(cm[1]), Number(cm[2]));
+          break;
+        }
+        const bm = /^b:(bomb|cutter):(\d+)$/.exec(code);
+        if (bm) {
+          h.buy(bm[1], Number(bm[2]));
+          break;
+        }
+        break;
+      }
+    }
+  }
+  function replayLog(S, log, h) {
+    S.running = false;
+    S.autoMode = !!log.auto;
+    S.slideMode = !!log.slide;
+    h.syncAssistUi();
+    if (typeof log.hold === "boolean") h.applyHold(!!log.hold);
+    reseed(S, log.seed);
+    if (typeof log.rngState === "number") S.rngState = log.rngState | 0;
+    if (Array.isArray(log.pre)) for (const code of log.pre) applyCode(code, h);
+    if (log.mode === "sprint") h.startRun("sprint", Number(log.goal) > 0 ? Math.trunc(Number(log.goal)) : 40);
+    else if (log.mode === "daily") {
+      h.startRun("classic");
+      S.dailyMode = true;
+      S.dailyDate = log.date;
+    } else h.startRun("classic");
+    S.rules = resolveRules(typeof log.rulesId === "string" ? log.rulesId : log.mode === "sprint" ? "sprint" : log.mode === "daily" ? "daily" : "classic");
+    if (typeof log.wallet0 === "number") S.runStartWallet = Math.trunc(log.wallet0);
+    let unsettled = false;
+    const settled = () => S.gameOver || !S.running || !S.anim && !S.pendingLock && S.cur;
+    if (typeof log.v === "number" && log.v >= 2) {
+      let target = 0;
+      for (const entry of log.log) {
+        const m = /^\+(\d+):([\s\S]+)$/.exec(entry);
+        const code = m ? m[2] : entry;
+        if (m) target += Number(m[1]);
+        let guard = 0;
+        while (S.simTick < target && !S.gameOver && guard++ < 2e4) h.step();
+        if (S.gameOver) break;
+        if (S.simTick < target) {
+          unsettled = true;
+          break;
+        }
+        applyCode(code, h);
+      }
+      if (!unsettled) {
+        let guard = 0;
+        while (!settled() && guard++ < 2e4) h.step();
+        if (!settled()) unsettled = true;
+      }
+    } else {
+      const step = () => {
+        if (S.pendingLock) {
+          h.fxTrailClear();
+          S.pendingLock = null;
+          h.commitGlideLock();
+          h.drain();
+          return;
+        }
+        h.stepLegacy();
+      };
+      for (const code of log.log) {
+        let guard = 0;
+        while (!settled() && guard++ < 2e4) step();
+        if (S.gameOver) break;
+        if (!settled()) {
+          unsettled = true;
+          break;
+        }
+        applyCode(code, h);
+      }
+      if (!unsettled) {
+        let guard = 0;
+        while (!settled() && guard++ < 2e4) step();
+        if (!settled()) unsettled = true;
+      }
+    }
+    return unsettled;
+  }
 
   // src/shell.js
   function initTelegram() {
@@ -697,6 +1607,178 @@ at init and on every language switch. -->
   if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navigator.maxTouchPoints > 0)
     document.body.classList.add("touchdev");
   (() => {
+    const S = {};
+    S.rules = resolveRules("classic");
+    S.events = [];
+    function emit3(type, data) {
+      S.events.push({ type, data });
+    }
+    function drainEvents() {
+      const q = S.events;
+      S.events = [];
+      for (const ev of q) {
+        if (ev.type === "lock") {
+          const full = ev.data;
+          fireHaptic("lock");
+          if (full.length) fireHaptic(full.length === 4 ? "tetris" : "clear");
+          if (FX) {
+            fxLockSquash();
+            if (!full.length) fx.comboN = 0;
+            if (fx.waveOn && fx.lockFx) {
+              fx.waveOn = false;
+              fx.wave.t0 = performance.now();
+              fx.wave.x = (fx.lockXl + fx.lockXr) / 2;
+              fx.wave.yb = fx.lockYb;
+              fx.wave.xl = fx.lockXl;
+              fx.wave.xr = fx.lockXr;
+              fx.wave.onHard = true;
+              fx.dbg.wave++;
+              const fall = Math.min(1, fx.lockFx.y0 / 8);
+              const c0 = Math.max(0, Math.floor(fx.lockXl / CELL));
+              const c1 = Math.min(COLS - 1, Math.floor((fx.lockXr - 1) / CELL));
+              for (let ci = c0; ci <= c1; ci++) {
+                fx.wobAmp[ci] = 1.5 * FX * fall;
+                fx.wobT0[ci] = fx.wave.t0;
+              }
+              if (c0 > 0) {
+                fx.wobAmp[c0 - 1] = 0.75 * FX * fall;
+                fx.wobT0[c0 - 1] = fx.wave.t0 + 30;
+              }
+              if (c1 < COLS - 1) {
+                fx.wobAmp[c1 + 1] = 0.75 * FX * fall;
+                fx.wobT0[c1 + 1] = fx.wave.t0 + 30;
+              }
+              fx.dbg.wobble++;
+            }
+            let top = -1;
+            const gvDanger = gridView(S);
+            for (let y = 0; y < ROWS; y++) {
+              if (gvDanger[y].some((v) => v)) {
+                top = y;
+                break;
+              }
+            }
+            const tgt = top >= 0 && top <= Math.floor(ROWS * 0.25) ? 1 : 0;
+            if (tgt && !fx.dangerOn) fx.dbg.danger++;
+            fx.dangerOn = !!tgt;
+          }
+        } else if (ev.type === "clear") {
+          const { scoreBefore, tspinClear, b2bApplied } = ev.data;
+          if (FX) {
+            const delta = S.score - scoreBefore;
+            let sy = 0;
+            S.anim.rows.forEach((y) => {
+              sy += y;
+            });
+            const py = sy / S.anim.n * CELL + CELL / 2;
+            fxPopupAdd(COLS * CELL / 2, py, "+" + delta);
+            if (tspinClear) fxPopupAdd(COLS * CELL / 2, py - 20, "T-SPIN");
+            else if (b2bApplied) fxPopupAdd(COLS * CELL / 2, py - 20, "B2B x1.5");
+            const scoreEl = document.getElementById("score");
+            const statEl = scoreEl && scoreEl.parentNode;
+            if (statEl && statEl.classList) {
+              statEl.classList.add("pulse");
+              setTimeout(() => statEl.classList.remove("pulse"), 160);
+            }
+            fx.comboN++;
+            if (fx.comboN >= 2) {
+              fx.comboFxAt = performance.now();
+              fx.comboRingAt = fx.comboFxAt;
+              fx.dbg.comboRing++;
+              if (fx.comboN >= 6) {
+                fx.comboHexAt = fx.comboFxAt;
+                fx.dbg.comboHex++;
+              }
+            }
+            let amp = S.anim.n === 4 ? 6 : S.anim.n >= 2 ? 2.5 : 0;
+            if (amp > 0) {
+              if (fx.comboN >= 2 && S.anim.n !== 4) amp = Math.min(5, amp + 0.5 * (fx.comboN - 1));
+              fxShake(amp, S.anim.n === 4 ? 240 : 120);
+            }
+          }
+        } else if (ev.type === "levelUp") {
+          const nl = ev.data;
+          if (FX) {
+            fx.levelFxAt = performance.now() + 150;
+            fx.levelNum = nl;
+            fx.hueFrom = fx.curHue;
+            fx.hueTo = nl * 137 % 360;
+            fx.palT0 = performance.now();
+            fx.dbg.palette++;
+          }
+        } else if (ev.type === "gameOver") {
+          fireHaptic("gameOver");
+          if (FX) {
+            fx.overAt = performance.now();
+            fx.dbg.collapse++;
+            if (!overFxRaf) overFxRaf = requestAnimationFrame(fxOverPump);
+          }
+          ovTitle.textContent = t("ov.gameOver");
+          ovBtn.textContent = t("ov.playAgain");
+          if (S.dailyMode) {
+            dailyBestSave(S.score);
+            const streakRes = countDailyRun(S.dailyDate);
+            const best = dailyBestLoad();
+            ovTitle.textContent = t("ov.dailyComplete");
+            if (ovInfo) {
+              ovInfo.textContent = t("ov.dailyShare", { date: S.dailyDate, score: S.score }) + (best != null ? " \xB7 " + t("ov.bestLower", { n: best }) : "") + (streakRes.freezeUsed ? " \xB7 " + t("ov.freezeUsed") : "") + (streakRes.counted ? " \xB7 \u{1F525} " + streakRes.count : "") + (streakRes.milestone ? " \xB7 " + t("ov.streakBonus", { n: Math.max(0, Math.floor(Number(knob("streakBonus7"))) || 0) }) : "");
+              ovInfo.classList.remove("hidden");
+            }
+          } else if (ovInfo) ovInfo.classList.add("hidden");
+          overlay.classList.remove("hidden");
+        } else if (ev.type === "sprintDone") {
+          const best = bestSprintLoad();
+          ovTitle.textContent = t("ov.sprintComplete");
+          if (ovInfo) {
+            ovInfo.textContent = (S.sprintFinalMs / 1e3).toFixed(2) + "s" + (best != null ? "   " + t("ov.bestUpper") + " " + (best / 1e3).toFixed(2) + "s" : "");
+            ovInfo.classList.remove("hidden");
+          }
+          ovBtn.textContent = t("ov.sprintAgain");
+          overlay.classList.remove("hidden");
+        } else if (ev.type === "deny") {
+          denyFlash(ev.data);
+        } else if (ev.type === "denyHold") {
+          ringHoldDeny();
+        } else if (ev.type === "itemArm") {
+          if (FX) {
+            fx.armAt = performance.now();
+            fx.dbg.arm++;
+          }
+        } else if (ev.type === "itemHit") {
+          const d = ev.data;
+          fxItemBurst(d.removed, d.kind, d.epx, d.epy);
+          if (FX) {
+            const t0 = performance.now();
+            if (d.bomb) {
+              fx.bombFx.t0 = t0;
+              fx.bombFx.x0 = d.bbox.x0;
+              fx.bombFx.y0 = d.bbox.y0;
+              fx.bombFx.x1 = d.bbox.x1;
+              fx.bombFx.y1 = d.bbox.y1;
+              fx.dbg.bombFlash++;
+              fx.bombWave.t0 = t0;
+              fx.bombWave.x = (d.bbox.x0 + d.bbox.x1 + 1) / 2 * CELL;
+              fx.bombWave.y = (d.bbox.y0 + d.bbox.y1 + 1) / 2 * CELL;
+              fx.dbg.bombWave++;
+            } else if (d.cut) {
+              fx.cutFx.t0 = t0;
+              fx.cutFx.y = d.bbox.y0;
+              fx.dbg.slice++;
+            }
+            if (d.bomb) fxShake(2 + 0.25 * d.removed.length, 160);
+            else if (d.cut) fxShake(1.2 + 0.18 * d.removed.length, 130);
+            if (d.bomb || d.cut) fx.dbg.massShake++;
+            let anyWob = false;
+            for (const w of d.wobble) {
+              fx.wobAmp[w.cx] = Math.min(2.5, 0.3 * w.fell) * FX;
+              fx.wobT0[w.cx] = t0;
+              anyWob = true;
+            }
+            if (anyWob) fx.dbg.settleWobble++;
+          }
+        }
+      }
+    }
     let FX = 1;
     if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) FX = 0;
     const fx = {
@@ -917,12 +1999,12 @@ at init and on every language switch. -->
       const t0 = performance.now();
       fx.slamFxAt = t0;
       fx.dbg.punch++;
-      const total = anim.rows.length * COLS;
+      const total = S.anim.rows.length * COLS;
       const want = Math.min(fx.debris.length, Math.max(1, Math.floor(total / 1.7)));
       const cxm = COLS * CELL / 2;
       for (let k = 0; k < want; k++) {
         const idx = Math.min(total - 1, Math.floor(k * (total / want)));
-        const y = anim.rows[Math.floor(idx / COLS)], x = idx % COLS;
+        const y = S.anim.rows[Math.floor(idx / COLS)], x = idx % COLS;
         const d = fx.debris[k];
         const px = x * CELL + CELL / 2;
         const dir = px < cxm ? -1 : 1;
@@ -932,7 +2014,7 @@ at init and on every language switch. -->
         d.vx = dir * sp * 0.6;
         d.vy = -sp;
         d.t0 = t0;
-        d.c = grid[y][x] || "#ffffff";
+        d.c = cellKindAt(S, x, y) || "#ffffff";
       }
       fx.dbg.debris += want;
     }
@@ -1157,25 +2239,25 @@ at init and on every language switch. -->
       setT("ovDailyBtn", "ov.daily");
       setT("ovHelpBtn", "settings.btn");
       if (overlay && !overlay.classList.contains("hidden")) {
-        if (paused && !gameOver) {
+        if (S.paused && !S.gameOver) {
           ovTitle.textContent = t("ov.paused");
           ovBtn.textContent = t("ov.resume");
-        } else if (gameOver) {
-          ovTitle.textContent = dailyMode ? t("ov.dailyComplete") : t("ov.gameOver");
+        } else if (S.gameOver) {
+          ovTitle.textContent = S.dailyMode ? t("ov.dailyComplete") : t("ov.gameOver");
           ovBtn.textContent = t("ov.playAgain");
           if (ovInfo) {
-            if (dailyMode) {
+            if (S.dailyMode) {
               const b = dailyBestLoad();
-              ovInfo.textContent = t("ov.dailyShare", { date: dailyDate, score }) + (b != null ? " \xB7 " + t("ov.bestLower", { n: b }) : "");
+              ovInfo.textContent = t("ov.dailyShare", { date: S.dailyDate, score: S.score }) + (b != null ? " \xB7 " + t("ov.bestLower", { n: b }) : "");
               ovInfo.classList.remove("hidden");
             } else ovInfo.classList.add("hidden");
           }
-        } else if (sprintDone) {
+        } else if (S.sprintDone) {
           ovTitle.textContent = t("ov.sprintComplete");
           ovBtn.textContent = t("ov.sprintAgain");
           const b = bestSprintLoad();
           if (ovInfo) {
-            ovInfo.textContent = (sprintFinalMs / 1e3).toFixed(2) + "s" + (b != null ? "   " + t("ov.bestUpper") + " " + (b / 1e3).toFixed(2) + "s" : "");
+            ovInfo.textContent = (S.sprintFinalMs / 1e3).toFixed(2) + "s" + (b != null ? "   " + t("ov.bestUpper") + " " + (b / 1e3).toFixed(2) + "s" : "");
             ovInfo.classList.remove("hidden");
           }
         } else {
@@ -1258,12 +2340,12 @@ at init and on every language switch. -->
     let helpPausedByHub = false;
     function openHelp() {
       if (!helpSheetEl) return;
-      if (itemTarget) {
+      if (S.itemTarget) {
         cancelItemTarget();
         draw();
       }
       hideItemSheet();
-      if (running && !paused && !gameOver) {
+      if (S.running && !S.paused && !S.gameOver) {
         togglePause();
         helpPausedByHub = true;
       }
@@ -1273,7 +2355,7 @@ at init and on every language switch. -->
       if (helpSheetEl) helpSheetEl.classList.add("hidden");
       if (helpPausedByHub) {
         helpPausedByHub = false;
-        if (running && paused && !gameOver) togglePause();
+        if (S.running && S.paused && !S.gameOver) togglePause();
       }
     }
     function toggleHelp() {
@@ -1306,13 +2388,13 @@ at init and on every language switch. -->
       const src = o && typeof o === "object" ? o : {};
       if ("hold" in src) holdEnabled = !!src.hold;
       if (src.side === "left" || src.side === "right") railSide = src.side;
-      if (!holdEnabled) holdType = null;
+      if (!holdEnabled) S.holdType = null;
       optsSave();
       applyOptsUI();
       draw();
     }
     function syncHoldBox() {
-      const show = holdEnabled && holdType != null;
+      const show = holdEnabled && S.holdType != null;
       if (holdCv && holdCv.classList) holdCv.classList.toggle("hidden", !show);
     }
     function syncOptButtons() {
@@ -1338,23 +2420,53 @@ at init and on every language switch. -->
     }
     const optHoldBtnEl = document.getElementById("optHoldBtn");
     const optSideBtnEl = document.getElementById("optSideBtn");
-    if (optHoldBtnEl && optHoldBtnEl.addEventListener) optHoldBtnEl.addEventListener("click", () => setOpts({ hold: !holdEnabled }));
+    if (optHoldBtnEl && optHoldBtnEl.addEventListener) optHoldBtnEl.addEventListener("click", () => {
+      if (S.running && !S.paused) return;
+      setOpts({ hold: !holdEnabled });
+    });
     if (optSideBtnEl && optSideBtnEl.addEventListener) optSideBtnEl.addEventListener("click", () => setOpts({ side: railSide === "right" ? "left" : "right" }));
-    let grid, cur, holdType, canHold, queue, bag;
-    let score, lines, level, dropTimer, dropInterval, lastTime;
-    let comboStreak = 0, b2bStreak = 0, tspinCount = 0, pcCount = 0;
-    let running = false, paused = false, gameOver = false, raf = 0;
-    let autoMode = false, slideMode = false, anim = null, tween = null, pendingLock = null, manualRot = false;
-    let rotFlag = false;
-    let sprintMode = false, sprintGoal = 40, sprintT0 = 0, sprintFinalMs = 0, sprintDone = false;
-    let seed = 0, seedSource = "date", rngState = 0;
-    function rngNext() {
-      rngState = rngState + 1831565813 | 0;
-      let t2 = rngState;
-      t2 = Math.imul(t2 ^ t2 >>> 15, t2 | 1);
-      t2 = Math.imul(t2 ^ t2 >>> 7, t2 | 61);
-      return ((t2 ^ t2 >>> 14) >>> 0) / 4294967296;
+    S.world = void 0;
+    S.cells = void 0;
+    S.holdType = S.canHold = S.queue = S.bag = void 0;
+    S.cur = void 0;
+    S.score = S.lines = S.level = S.dropTimer = S.dropInterval = S.lastTime = void 0;
+    S.acc = 0;
+    S.renderFlag = false;
+    S.simTick = 0;
+    S.lastLogTick = 0;
+    S.comboStreak = 0;
+    S.b2bStreak = 0;
+    S.tspinCount = 0;
+    S.pcCount = 0;
+    S.running = false;
+    S.paused = false;
+    S.gameOver = false;
+    S.finished = false;
+    let raf = 0;
+    S.autoMode = false;
+    S.slideMode = false;
+    S.anim = null;
+    let tween = null;
+    S.pendingLock = null;
+    S.manualRot = false;
+    S.rotFlag = false;
+    function scoringDepth() {
+      return !S.autoMode;
     }
+    function assistActive() {
+      return S.autoMode;
+    }
+    function slideActive() {
+      return S.slideMode;
+    }
+    S.sprintMode = false;
+    S.sprintGoal = 40;
+    S.sprintStartTick = 0;
+    S.sprintFinalMs = 0;
+    S.sprintDone = false;
+    S.seed = 0;
+    S.seedSource = "date";
+    S.rngState = 0;
     function detectInitialSeed() {
       let found = null, source = "date";
       const qs = typeof location !== "undefined" && location && location.search ? location.search : "";
@@ -1375,37 +2487,48 @@ at init and on every language switch. -->
         }
       }
       if (found !== null) {
-        seed = Math.trunc(Number(found)) >>> 0;
-        seedSource = source;
+        S.seed = Math.trunc(Number(found)) >>> 0;
+        S.seedSource = source;
       } else {
-        seed = deriveDateSeed();
-        seedSource = "date";
+        S.seed = deriveDateSeed();
+        S.seedSource = "date";
       }
-      rngState = seed | 0;
+      S.rngState = S.seed | 0;
     }
-    function reseed(s) {
-      const n = Number(s);
-      seed = (isFinite(n) ? Math.trunc(n) : 0) >>> 0;
-      seedSource = "reseed";
-      rngState = seed | 0;
-      bag = [];
-      queue = [];
-      for (let i = 0; i < 3; i++) queue.push(takeFromBag());
+    function reseed2(s) {
+      reseed(S, s);
     }
-    let logSeed = 0, actLog = [];
-    let preLog = [], pendingBuys = [];
-    let runStartAuto = false, runStartSlide = false;
-    let runStartRng = 0, runStartHold = false;
+    S.logSeed = 0;
+    S.actLog = [];
+    S.preLog = [];
+    S.pendingBuys = [];
+    S.replaying = false;
+    S.mirrorCheck = false;
+    S.runStartAuto = false;
+    S.runStartSlide = false;
+    S.runStartRng = 0;
+    S.runStartHold = false;
+    S.runStartWallet = 0;
     function logAct(code) {
-      actLog.push(code);
+      if (!S.running) return;
+      const delta = S.simTick - S.lastLogTick;
+      S.actLog.push(delta > 0 ? "+" + delta + ":" + code : code);
+      S.lastLogTick = S.simTick;
+    }
+    function logFinalEntry() {
+      if (!S.running) return;
+      const delta = S.simTick - S.lastLogTick;
+      S.actLog.push(delta > 0 ? "+" + delta + ":E" : "E");
+      S.lastLogTick = S.simTick;
     }
     function logBuy(code) {
-      if (running) actLog.push(code);
-      else pendingBuys.push(code);
+      if (S.running) S.actLog.push(code);
+      else S.pendingBuys.push(code);
     }
-    let dailyMode = false, dailyDate = "";
+    S.dailyMode = false;
+    S.dailyDate = "";
     function dailyBestKey(ds) {
-      return "bestDaily" + (ds || dailyDate);
+      return "bestDaily" + (ds || S.dailyDate);
     }
     function dailyBestLoad(ds) {
       try {
@@ -1416,6 +2539,7 @@ at init and on every language switch. -->
       }
     }
     function dailyBestSave(sc) {
+      if (S.replaying) return;
       try {
         const b = dailyBestLoad();
         if (b == null || sc > b) localStorage.setItem(dailyBestKey(), String(sc));
@@ -1423,10 +2547,11 @@ at init and on every language switch. -->
       }
     }
     function startDaily() {
-      dailyDate = dailyDateString();
-      reseed(dailySeedFor(dailyDate));
+      S.dailyDate = dailyDateString();
+      reseed2(dailySeedFor(S.dailyDate));
       start();
-      dailyMode = true;
+      S.dailyMode = true;
+      S.rules = resolveRules("daily");
     }
     const STREAK_KEY = "zellStreak";
     let streakLastDay = "";
@@ -1446,6 +2571,7 @@ at init and on every language switch. -->
       }
     }
     function streakSave() {
+      if (S.replaying) return;
       try {
         localStorage.setItem(STREAK_KEY, JSON.stringify({ lastDay: streakLastDay, count: streakCount, freezes: streakFreezes }));
         streakPersistOk = true;
@@ -1460,6 +2586,7 @@ at init and on every language switch. -->
       if (ds === streakLastDay) return res;
       let gap = Infinity;
       if (streakLastDay) gap = streakDayGap(streakLastDay, ds);
+      if (gap <= 0) return res;
       let next = 1;
       if (streakLastDay && gap === 1) next = prev + 1;
       else if (streakLastDay && gap === 2 && streakFreezes > 0) {
@@ -1474,7 +2601,7 @@ at init and on every language switch. -->
       const every = Math.max(1, Math.trunc(Number(knob("milestoneEvery"))) || 7);
       if (Math.floor(next / every) > Math.floor(prev / every)) {
         res.milestone = true;
-        walletEarnAdd(Math.max(0, Math.floor(Number(knob("streakBonus7"))) || 0));
+        walletEarnAdd2(Math.max(0, Math.floor(Number(knob("streakBonus7"))) || 0));
         walletFlushSave();
       }
       streakSave();
@@ -1482,18 +2609,11 @@ at init and on every language switch. -->
       return res;
     }
     function buyFreeze() {
-      const cap = Math.max(0, Math.trunc(Number(knob("streakFreezeCap"))) || 0);
-      if (streakFreezes >= cap) {
+      const r = buyFreezeSim(S, streakFreezes, { walletSpend });
+      if (!r.ok) {
         flashDeny(freezeBuyEl);
         return false;
       }
-      const price = freezePrice();
-      if (walletPts < price) {
-        flashDeny(freezeBuyEl);
-        return false;
-      }
-      walletPts -= price;
-      walletSave();
       streakFreezes++;
       streakSave();
       updateStreakUI();
@@ -1504,21 +2624,28 @@ at init and on every language switch. -->
       if (freezeBuyEl) freezeBuyEl.textContent = "\u2744 " + fmtPts(freezePrice());
       if (streakWarnOvEl) streakWarnOvEl.classList.toggle("hidden", streakPersistOk);
     }
-    function gridHash() {
-      let h = 2166136261;
-      for (let y = 0; y < ROWS; y++)
-        for (let x = 0; x < COLS; x++) {
-          const v = grid[y][x];
-          const s = v === null || v === void 0 ? "." : String(v);
-          for (let i = 0; i < s.length; i++) {
-            h ^= s.charCodeAt(i) + y * 31 + x;
-            h = Math.imul(h, 16777619);
-          }
-        }
-      return (h >>> 0).toString(16);
+    function gridHash2() {
+      return gridHash(gridView(S));
     }
     function snapshot() {
-      return { gridHash: gridHash(), score, lines, level, over: gameOver };
+      return {
+        gridHash: gridHash2(),
+        score: S.score,
+        lines: S.lines,
+        level: S.level,
+        over: S.gameOver,
+        holdType: S.holdType,
+        canHold: S.canHold,
+        queue: S.queue.join(""),
+        bagLen: S.bag.length,
+        rngState: S.rngState,
+        combo: S.comboStreak,
+        b2b: S.b2bStreak,
+        stock: { b: S.stockB, c: S.stockC },
+        cur: S.cur && { t: S.cur.type, x: S.cur.x, y: S.cur.y },
+        finished: S.finished
+        // T17: ADDITIVE field - the finished phase (sprint crossed its goal)
+      };
     }
     let hapticsOn = true;
     const hapticDbg = { lock: 0, clear: 0, tetris: 0, gameOver: 0 };
@@ -1556,17 +2683,8 @@ at init and on every language switch. -->
     if (window.ResizeObserver) new ResizeObserver(fit).observe(boardbox);
     window.addEventListener("resize", fit);
     window.addEventListener("orientationchange", fit);
-    function refillBag() {
-      const b = TYPES.slice();
-      for (let i = b.length - 1; i > 0; i--) {
-        const j = Math.floor(rngNext() * (i + 1));
-        [b[i], b[j]] = [b[j], b[i]];
-      }
-      bag = bag.concat(b);
-    }
-    function takeFromBag() {
-      if (bag.length < 7) refillBag();
-      return bag.shift();
+    function takeFromBag2() {
+      return takeFromBag(S);
     }
     function makePiece(type) {
       const s = SHAPES[type];
@@ -1579,31 +2697,28 @@ at init and on every language switch. -->
         y: 0
       };
     }
-    function collideAt(m, px, py) {
-      for (let y = 0; y < m.length; y++)
-        for (let x = 0; x < m[y].length; x++) {
-          if (!m[y][x]) continue;
-          const nx = px + x, ny = py + y;
-          if (nx < 0 || nx >= COLS || ny >= ROWS) return true;
-          if (ny >= 0 && grid[ny][nx]) return true;
-        }
-      return false;
+    function collideAt2(m, px, py) {
+      return collideAt(gridView(S), m, px, py);
     }
     function collide(p, dx = 0, dy = 0, m = p.m) {
-      return collideAt(m, p.x + dx, p.y + dy);
+      return collideAt2(m, p.x + dx, p.y + dy);
+    }
+    function canAct() {
+      return S.running && !S.paused && !S.gameOver && !S.anim && !!S.cur;
     }
     function tryRotate(dir) {
-      if (pendingLock) return;
-      manualRot = true;
-      const r = rotate(cur.m, dir);
+      if (!canAct()) return;
+      if (S.pendingLock) return;
+      S.manualRot = true;
+      const r = rotate(S.cur.m, dir);
       for (const kick of [0, -1, 1, -2, 2]) {
-        if (!collideAt(r, cur.x + kick, cur.y)) {
-          cur.m = r;
-          cur.x += kick;
+        if (!collideAt2(r, S.cur.x + kick, S.cur.y)) {
+          S.cur.m = r;
+          S.cur.x += kick;
           bestDirty = true;
-          rotFlag = true;
+          S.rotFlag = true;
           logAct(dir > 0 ? "W" : "Q");
-          if (FX && !anim) {
+          if (FX && !S.anim) {
             const n = performance.now();
             if (n - fx.rotFxAt >= 60) fx.rotFxAt = n;
           }
@@ -1611,39 +2726,15 @@ at init and on every language switch. -->
         }
       }
     }
-    function scorePlacement(m, px, py) {
-      const g = grid.map((r) => r.slice());
-      for (let y = 0; y < m.length; y++)
-        for (let x = 0; x < m[y].length; x++)
-          if (m[y][x] && py + y >= 0 && py + y < ROWS) g[py + y][px + x] = 1;
-      let cleared = 0;
-      for (let y = ROWS - 1; y >= 0; y--) if (g[y].every((v) => v)) {
-        g.splice(y, 1);
-        g.unshift(Array(COLS).fill(0));
-        cleared++;
-        y++;
-      }
-      let agg = 0, holes = 0, bump = 0;
-      const hs = [];
-      for (let x = 0; x < COLS; x++) {
-        let h = 0;
-        for (let y = 0; y < ROWS; y++) if (g[y][x]) {
-          h = ROWS - y;
-          break;
-        }
-        hs.push(h);
-        agg += h;
-        for (let y = ROWS - h; y < ROWS; y++) if (!g[y][x]) holes++;
-      }
-      for (let x = 0; x < COLS - 1; x++) bump += Math.abs(hs[x] - hs[x + 1]);
-      return knob("wClear") * cleared - knob("wAgg") * agg - knob("wHoles") * holes - knob("wBump") * bump;
+    function scorePlacement2(m, px, py) {
+      return scorePlacement(gridView(S), m, px, py);
     }
     function resolveBest() {
-      if (!cur) return null;
-      const rots = [cur.baseM];
+      if (!S.cur) return null;
+      const rots = [S.cur.baseM];
       for (let i = 1; i < 4; i++) rots.push(rotate(rots[i - 1], 1));
-      const kCur = rots.findIndex((r) => sameM(r, cur.m));
-      const anchor = cur.x;
+      const kCur = rots.findIndex((r) => sameM(r, S.cur.m));
+      const anchor = S.cur.x;
       let best = null;
       const wins = (sc, k, y, x) => {
         if (!best) return true;
@@ -1654,7 +2745,7 @@ at init and on every language switch. -->
         if (x !== best.x) return Math.abs(x - anchor) < Math.abs(best.x - anchor);
         return x < best.x;
       };
-      if (autoMode && slideMode && !manualRot) {
+      if (assistActive() && slideActive() && !S.manualRot) {
         const seen = /* @__PURE__ */ new Set();
         let evals = 0;
         const MAX_EVALS = 64;
@@ -1665,16 +2756,16 @@ at init and on every language switch. -->
           if (evals >= MAX_EVALS) return;
           seen.add(key);
           evals++;
-          const sc = scorePlacement(m, px, py) - (sameM(m, cur.baseM) ? 0 : knob("rotAdopt")) - knob("driftPen") * Math.abs(px - anchor);
+          const sc = scorePlacement2(m, px, py) - (sameM(m, S.cur.baseM) ? 0 : knob("rotAdopt")) - knob("driftPen") * Math.abs(px - anchor);
           if (wins(sc, k, py, px)) best = { sc, m, x: px, y: py, k };
         };
         for (let dx = -4; dx <= 4; dx++) {
           const px = anchor + dx;
           for (let k = 0; k < 4; k++) {
             const m = rots[k];
-            if (collideAt(m, px, cur.y)) continue;
-            let y = cur.y;
-            while (!collideAt(m, px, y + 1)) y++;
+            if (collideAt2(m, px, S.cur.y)) continue;
+            let y = S.cur.y;
+            while (!collideAt2(m, px, y + 1)) y++;
             offer(m, k, px, y);
             let frontier = [{ x: px, y }];
             for (let step = 0; step < 4 && frontier.length; step++) {
@@ -1682,9 +2773,9 @@ at init and on every language switch. -->
               for (const st of frontier) {
                 for (const dir of [-1, 1]) {
                   const nx = st.x + dir;
-                  if (collideAt(m, nx, st.y)) continue;
+                  if (collideAt2(m, nx, st.y)) continue;
                   let ny = st.y;
-                  while (!collideAt(m, nx, ny + 1)) ny++;
+                  while (!collideAt2(m, nx, ny + 1)) ny++;
                   offer(m, k, nx, ny);
                   next.push({ x: nx, y: ny });
                 }
@@ -1696,16 +2787,16 @@ at init and on every language switch. -->
       } else {
         for (let k = 0; k < 4; k++) {
           const m = rots[k];
-          if (collideAt(m, cur.x, cur.y)) continue;
-          let y = cur.y;
-          while (!collideAt(m, cur.x, y + 1)) y++;
+          if (collideAt2(m, S.cur.x, S.cur.y)) continue;
+          let y = S.cur.y;
+          while (!collideAt2(m, S.cur.x, y + 1)) y++;
           if (m.some((row, ry) => row.some((v, rx) => v && y + ry < 0))) continue;
-          const sc = scorePlacement(m, cur.x, y) - (sameM(m, cur.baseM) ? 0 : knob("rotAdopt"));
-          if (wins(sc, k, y, cur.x)) best = { sc, m, x: cur.x, y, k };
+          const sc = scorePlacement2(m, S.cur.x, y) - (sameM(m, S.cur.baseM) ? 0 : knob("rotAdopt"));
+          if (wins(sc, k, y, S.cur.x)) best = { sc, m, x: S.cur.x, y, k };
         }
       }
       if (best) {
-        const g2 = grid.map((r) => r.slice());
+        const g2 = gridView(S);
         best.m.forEach((row, y) => row.forEach((v, x) => {
           if (v) g2[best.y + y][best.x + x] = 1;
         }));
@@ -1723,42 +2814,42 @@ at init and on every language switch. -->
       return bestCache;
     }
     function applyBest(best) {
-      if (sameM(best.m, cur.m) && best.x === cur.x && best.y === cur.y) return;
-      tween = { x0: cur.x, y0: cur.y, m0: cur.m, t0: performance.now() };
-      cur.m = best.m;
-      cur.x = best.x;
-      cur.y = best.y;
+      if (sameM(best.m, S.cur.m) && best.x === S.cur.x && best.y === S.cur.y) return;
+      tween = { x0: S.cur.x, y0: S.cur.y, m0: S.cur.m, t0: performance.now() };
+      S.cur.m = best.m;
+      S.cur.x = best.x;
+      S.cur.y = best.y;
     }
     const GLIDE_MS = 180;
     const TRAIL_A = [0.1, 0.07];
-    function spawn() {
-      cur = makePiece(queue.shift());
-      queue.push(takeFromBag());
-      canHold = true;
-      dropTimer = 0;
+    function spawn3() {
+      S.cur = makePiece(S.queue.shift());
+      S.queue.push(takeFromBag2());
+      S.canHold = true;
+      S.dropTimer = 0;
       tween = null;
-      pendingLock = null;
-      manualRot = false;
-      rotFlag = false;
+      S.pendingLock = null;
+      S.manualRot = false;
+      S.rotFlag = false;
       fxTrailClear();
       if (FX) {
         const n = performance.now();
         fx.nextFxAt = n;
         fx.spawnFxAt = n;
       }
-      if (collide(cur)) {
+      if (collide(S.cur)) {
         endGame();
         return;
       }
       bestDirty = true;
     }
-    function startClear(rows, tspin) {
+    function buildClearParts(rows) {
       const n = rows.length;
       const parts = [];
       const per = 5 + n * 5;
       rows.forEach((y) => {
         for (let x = 0; x < COLS; x++) {
-          const c = grid[y][x];
+          const c = cellKindAt(S, x, y);
           for (let i = 0; i < per; i++)
             parts.push({
               x: x * CELL + CELL / 2,
@@ -1779,94 +2870,38 @@ at init and on every language switch. -->
           life: 1,
           c: ["#22d3ee", "#c084fc", "#facc15", "#4ade80", "#f87171"][i % 5]
         });
-      anim = { rows, n, t: 0, dur: 320 + n * 110, parts, tspin: !!tspin, depth: !autoMode };
+      return parts;
+    }
+    function startClear(rows, tspin) {
+      const parts = buildClearParts(rows);
+      startClearSim(S, rows, tspin, parts, SIM_DT);
     }
     function finishClear() {
-      if (FX && anim.n === 4) fxSlamBurst();
-      anim.rows.slice().sort((a, b) => a - b).forEach((y) => {
-        grid.splice(y, 1);
-        grid.unshift(Array(COLS).fill(null));
-      });
-      lines += anim.n;
-      const scoreBefore = score;
-      const lvAtScore = level;
-      const tspinClear = anim.depth && anim.tspin && anim.n >= 1 && anim.n <= 3;
-      const difficult = anim.depth && (anim.n === 4 || tspinClear);
-      const b2bApplied = difficult && b2bStreak > 0;
-      let base = SCORE.clear[anim.n];
-      if (tspinClear) base = SCORE.tspin[anim.n];
-      let clearScore = base * (lvAtScore + 1);
-      if (b2bApplied) clearScore = Math.round(clearScore * SCORE.b2bMult);
-      b2bStreak = difficult ? b2bStreak + 1 : 0;
-      score += clearScore;
-      if (anim.depth) {
-        const comboCount = comboStreak - 1;
-        if (comboCount > 0) score += SCORE.combo * comboCount * (lvAtScore + 1);
-        if (tspinClear) tspinCount++;
-        if (grid.every((row) => row.every((v) => !v))) {
-          score += SCORE.perfectClear[anim.n] * (lvAtScore + 1);
-          pcCount++;
-          if (FX) fx.pcBannerAt = performance.now();
-        }
+      if (FX && S.anim.n === 4) fxSlamBurst();
+      const meta = applyClearSim(S);
+      if (meta.perfectClear && FX) fx.pcBannerAt = performance.now();
+      if (S.sprintMode && !S.sprintDone && S.lines >= S.sprintGoal) {
+        finishSprint();
+        S.finished = true;
+        S.anim = null;
+        onScoreChanged();
+        return;
       }
-      if (sprintMode && !sprintDone && lines >= sprintGoal) finishSprint();
-      const nl = Math.floor(lines / SCORE.levelLines) + 1;
-      if (nl > level) {
-        level = nl;
-        dropInterval = dropCadence(level);
-        if (FX) {
-          fx.levelFxAt = performance.now() + 150;
-          fx.levelNum = nl;
-          fx.hueFrom = fx.curHue;
-          fx.hueTo = nl * 137 % 360;
-          fx.palT0 = performance.now();
-          fx.dbg.palette++;
-        }
-      }
-      if (FX) {
-        const delta = score - scoreBefore;
-        let sy = 0;
-        anim.rows.forEach((y) => {
-          sy += y;
-        });
-        const py = sy / anim.n * CELL + CELL / 2;
-        fxPopupAdd(COLS * CELL / 2, py, "+" + delta);
-        if (tspinClear) fxPopupAdd(COLS * CELL / 2, py - 20, "T-SPIN");
-        else if (b2bApplied) fxPopupAdd(COLS * CELL / 2, py - 20, "B2B x1.5");
-        const scoreEl = document.getElementById("score");
-        const statEl = scoreEl && scoreEl.parentNode;
-        if (statEl && statEl.classList) {
-          statEl.classList.add("pulse");
-          setTimeout(() => statEl.classList.remove("pulse"), 160);
-        }
-        fx.comboN++;
-        if (fx.comboN >= 2) {
-          fx.comboFxAt = performance.now();
-          fx.comboRingAt = fx.comboFxAt;
-          fx.dbg.comboRing++;
-          if (fx.comboN >= 6) {
-            fx.comboHexAt = fx.comboFxAt;
-            fx.dbg.comboHex++;
-          }
-        }
-        let amp = anim.n === 4 ? 6 : anim.n >= 2 ? 2.5 : 0;
-        if (amp > 0) {
-          if (fx.comboN >= 2 && anim.n !== 4) amp = Math.min(5, amp + 0.5 * (fx.comboN - 1));
-          fxShake(amp, anim.n === 4 ? 240 : 120);
-        }
-      }
-      updateHud();
-      anim = null;
-      spawn();
+      if (levelUpCheckSim(S)) drainEvents();
+      emitClearEvent(S, meta);
+      drainEvents();
+      onScoreChanged();
+      S.anim = null;
+      spawn3();
     }
-    function lock() {
-      if (autoMode && !manualRot) {
+    function lock2() {
+      if (assistActive() && !S.manualRot) {
         const b = curBest();
         if (b) {
           const prev = tween;
           applyBest(b);
           if (tween && tween !== prev) {
-            pendingLock = { t0: performance.now() };
+            S.pendingLock = { ticks: Math.ceil(GLIDE_MS / SIM_DT) };
             if (FX) {
               fxTrailClear();
               fx.trail[0].x = tween.x0;
@@ -1878,15 +2913,12 @@ at init and on every language switch. -->
           }
         }
       }
-      let dy = 0;
-      while (!collide(cur, 0, dy + 1)) dy++;
-      cur.y += dy;
-      doLock();
+      commitLock(landAndLockSim(S));
     }
     function fxLockSquash() {
       fx.lockFx = null;
       let lowY = -1, minDx = 99, maxDx = -1;
-      cur.m.forEach((row, y) => row.forEach((v, x) => {
+      S.cur.m.forEach((row, y) => row.forEach((v, x) => {
         if (!v) return;
         if (y > lowY) lowY = y;
         if (x < minDx) minDx = x;
@@ -1895,99 +2927,46 @@ at init and on every language switch. -->
       if (lowY < 0) return;
       const t0 = performance.now();
       let n = 0;
-      cur.m.forEach((row, y) => row.forEach((v, x) => {
-        if (v && n < 8 && cur.y + y >= 0) {
+      S.cur.m.forEach((row, y) => row.forEach((v, x) => {
+        if (v && n < 8 && S.cur.y + y >= 0) {
           fx.lockCells[n].dx = x;
-          fx.lockCells[n].dy = cur.y + y;
+          fx.lockCells[n].dy = S.cur.y + y;
           fx.lockCells[n].t0 = t0;
           n++;
         }
       }));
       fx.lockN = n;
-      const y0 = cur.y + lowY;
-      fx.lockFx = { t0, c: cur.c, x0: cur.x, y0, yLo: Math.max(0, y0 - 1), yHi: y0 };
-      fx.dust = { t0, xl: (cur.x + minDx) * CELL, xr: (cur.x + maxDx + 1) * CELL, yb: (y0 + 1) * CELL };
+      const y0 = S.cur.y + lowY;
+      fx.lockFx = { t0, c: S.cur.c, x0: S.cur.x, y0, yLo: Math.max(0, y0 - 1), yHi: y0 };
+      fx.dust = { t0, xl: (S.cur.x + minDx) * CELL, xr: (S.cur.x + maxDx + 1) * CELL, yb: (y0 + 1) * CELL };
       fx.lockXl = fx.dust.xl;
       fx.lockXr = fx.dust.xr;
       fx.lockYb = fx.dust.yb;
-      fx.lockC = cur.c;
-      fx.lockX0 = cur.x;
+      fx.lockC = S.cur.c;
+      fx.lockX0 = S.cur.x;
       fx.zoomAmp = 0.05 * FX * Math.min(1, y0 / 18);
       fx.dbg.lock++;
       fx.dbg.zoomPunch++;
       fx.dbg.burn++;
       fxShake(1.5, 80);
     }
-    function doLock() {
-      let tspinLock = false;
-      if (!autoMode && cur.type === "T" && rotFlag) {
-        const cx = cur.x + 1, cy = cur.y + 1;
-        let corners = 0;
-        for (let dy = -1; dy <= 1; dy += 2)
-          for (let dx = -1; dx <= 1; dx += 2) {
-            const nx = cx + dx, ny = cy + dy;
-            if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS && grid[ny][nx]) corners++;
-          }
-        if (corners >= 3) tspinLock = true;
-      }
-      cur.m.forEach((row, y) => row.forEach((v, x) => {
-        if (v && cur.y + y >= 0) grid[cur.y + y][cur.x + x] = cur.c;
-      }));
-      const full = [];
-      for (let y = 0; y < ROWS; y++) if (grid[y].every((v) => v)) full.push(y);
-      fireHaptic("lock");
-      if (full.length) fireHaptic(full.length === 4 ? "tetris" : "clear");
-      if (full.length && !autoMode) comboStreak++;
-      else comboStreak = 0;
-      if (FX) {
-        fxLockSquash();
-        if (!full.length) fx.comboN = 0;
-        if (fx.waveOn && fx.lockFx) {
-          fx.waveOn = false;
-          fx.wave.t0 = performance.now();
-          fx.wave.x = (fx.lockXl + fx.lockXr) / 2;
-          fx.wave.yb = fx.lockYb;
-          fx.wave.xl = fx.lockXl;
-          fx.wave.xr = fx.lockXr;
-          fx.wave.onHard = true;
-          fx.dbg.wave++;
-          const fall = Math.min(1, fx.lockFx.y0 / 8);
-          const c0 = Math.max(0, Math.floor(fx.lockXl / CELL));
-          const c1 = Math.min(COLS - 1, Math.floor((fx.lockXr - 1) / CELL));
-          for (let ci = c0; ci <= c1; ci++) {
-            fx.wobAmp[ci] = 1.5 * FX * fall;
-            fx.wobT0[ci] = fx.wave.t0;
-          }
-          if (c0 > 0) {
-            fx.wobAmp[c0 - 1] = 0.75 * FX * fall;
-            fx.wobT0[c0 - 1] = fx.wave.t0 + 30;
-          }
-          if (c1 < COLS - 1) {
-            fx.wobAmp[c1 + 1] = 0.75 * FX * fall;
-            fx.wobT0[c1 + 1] = fx.wave.t0 + 30;
-          }
-          fx.dbg.wobble++;
-        }
-        let top = -1;
-        for (let y = 0; y < ROWS; y++) {
-          if (grid[y].some((v) => v)) {
-            top = y;
-            break;
-          }
-        }
-        const tgt = top >= 0 && top <= Math.floor(ROWS * 0.25) ? 1 : 0;
-        if (tgt && !fx.dangerOn) fx.dbg.danger++;
-        fx.dangerOn = !!tgt;
-      }
-      cur = null;
+    function commitLock(res) {
+      drainEvents();
+      S.cur = null;
       tween = null;
-      if (full.length) startClear(full, tspinLock);
-      else spawn();
+      if (res.full.length) startClear(res.full, res.tspinLock);
+      else spawn3();
+    }
+    function doLock() {
+      commitLock(lockSim(S));
+    }
+    function onScoreChanged() {
+      syncWalletEarn2();
+      updateHud();
     }
     function updateHud() {
-      syncWalletEarn();
-      document.getElementById("score").textContent = score;
-      document.getElementById("level").textContent = level;
+      document.getElementById("score").textContent = S.score;
+      document.getElementById("level").textContent = S.level;
       updateRailPrices();
     }
     function cell(ctx, x, y, color, size, alpha = 1, inset = 0) {
@@ -2016,17 +2995,137 @@ at init and on every language switch. -->
         }
       });
     }
-    function draw() {
+    function fxUpdate(dtReal) {
+      const tNow = performance.now();
+      if (FX && fx.bootAt) {
+        const t2 = tNow - fx.bootAt;
+        if (t2 < 0 || t2 >= 260) fx.bootAt = 0;
+      }
+      if (FX && fx.shakeAmp > 0) {
+        const st = tNow - fx.shakeT0;
+        if (st < 0 || st > fx.shakeDur) fx.shakeAmp = 0;
+      }
+      if (FX && fx.slamFxAt) {
+        const t2 = tNow - fx.slamFxAt;
+        if (t2 < 0 || t2 >= 240) fx.slamFxAt = 0;
+      }
+      let punchActive = false;
+      if (FX) {
+        if (fx.slamFxAt) {
+          const t2 = tNow - fx.slamFxAt;
+          if (t2 >= 0 && t2 < 240) punchActive = true;
+        } else if (fx.lockFx && fx.zoomAmp > 0) {
+          const lt = tNow - fx.lockFx.t0;
+          if (lt >= 0 && lt < 150) punchActive = true;
+        }
+      }
+      if (FX && !punchActive) {
+        for (let i = 0; i < COLS; i++) {
+          const t2 = tNow - fx.wobT0[i];
+          if (fx.wobAmp[i] > 0 && t2 >= 0 && t2 < 250) {
+            fx.wobOff[i] = fx.wobAmp[i] * Math.sin(t2 * 0.045) * Math.exp(-t2 / 60);
+          } else fx.wobOff[i] = 0;
+        }
+      }
+      if (FX && fx.palT0) {
+        const t2 = tNow - fx.palT0;
+        if (t2 >= 800) {
+          fx.curHue = fx.hueTo;
+          fx.palT0 = 0;
+        } else if (t2 >= 0) {
+          const q = t2 / 800;
+          fx.curHue = fx.hueFrom + (fx.hueTo - fx.hueFrom) * (1 - Math.pow(1 - q, 3));
+        }
+      }
+      if (FX && fx.lockFx) {
+        const lt = tNow - fx.lockFx.t0;
+        if (lt < 0 || lt >= 150) fx.lockFx = null;
+      }
+      if (FX && fx.lockN > 0) {
+        for (let i = 0; i < fx.lockN; i++) {
+          const c = fx.lockCells[i];
+          if (!c.t0) continue;
+          const t2 = tNow - c.t0;
+          if (t2 < 0 || t2 >= 2e3) c.t0 = 0;
+        }
+      }
+      if (FX && fx.wave.t0) {
+        const t2 = tNow - fx.wave.t0;
+        if (t2 < 0 || t2 >= 260) fx.wave.t0 = 0;
+      }
+      if (FX) {
+        for (const d of fx.debris) {
+          if (!d.t0) continue;
+          const t2 = tNow - d.t0;
+          if (t2 < 0 || t2 > 450) d.t0 = 0;
+        }
+      }
+      if (FX && fx.bombFx.t0) {
+        const t2 = tNow - fx.bombFx.t0;
+        if (t2 < 0 || t2 >= 210) fx.bombFx.t0 = 0;
+      }
+      if (FX && fx.bombWave.t0) {
+        const t2 = tNow - fx.bombWave.t0;
+        if (t2 < 0 || t2 >= 280) fx.bombWave.t0 = 0;
+      }
+      if (FX && fx.cutFx.t0) {
+        const t2 = tNow - fx.cutFx.t0;
+        if (t2 < 0 || t2 >= 220) fx.cutFx.t0 = 0;
+      }
+      if (FX && fx.dust) {
+        const t2 = tNow - fx.dust.t0;
+        if (t2 < 0 || t2 >= 130) fx.dust = null;
+      }
+      if (FX && fx.refuseFx.t0) {
+        const rt = tNow - fx.refuseFx.t0;
+        if (rt < 0 || rt >= 250) fx.refuseFx.t0 = 0;
+      }
+      if (FX && fx.armAt) {
+        const at = tNow - fx.armAt;
+        if (at < 0 || at >= 160) fx.armAt = 0;
+      }
+      if (S.cur && !S.gameOver && !S.anim && tween) {
+        const p = Math.min(1, (tNow - tween.t0) / GLIDE_MS);
+        if (p >= 1) tween = null;
+        else if (FX && S.pendingLock && p >= 0.45 && !fx.trail[1].t0) {
+          const px = tween.x0 + (S.cur.x - tween.x0) * p;
+          const py = tween.y0 + (S.cur.y - tween.y0) * p;
+          fx.trail[1].x = px;
+          fx.trail[1].y = py;
+          fx.trail[1].t0 = tNow;
+          fx.trail[1].m = S.cur.m;
+        }
+      }
+      if (FX) {
+        if (fx.comboRingAt) {
+          const t2 = tNow - fx.comboRingAt;
+          if (t2 < 0 || t2 >= 300) fx.comboRingAt = 0;
+        }
+        if (fx.comboHexAt) {
+          const t2 = tNow - fx.comboHexAt;
+          if (t2 < 0 || t2 >= 350) fx.comboHexAt = 0;
+        }
+        for (const pp of fx.popups) {
+          if (!pp.text) continue;
+          if (tNow - pp.t0 > 650) pp.text = "";
+        }
+        {
+          const dt = fx.dangerLastT ? Math.min(tNow - fx.dangerLastT, 250) : 16;
+          fx.dangerLastT = tNow;
+          const tgt = fx.dangerOn ? 1 : 0;
+          fx.dangerLevel += (tgt - fx.dangerLevel) * Math.min(1, dt / 400);
+        }
+      }
+    }
+    function drawBoardBg(tNow) {
       bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
       bctx.clearRect(0, 0, COLS * CELL, ROWS * CELL);
       bctx.fillStyle = themeState.boardBg;
       bctx.fillRect(0, 0, COLS * CELL, ROWS * CELL);
-      const tNow = performance.now();
       let bookE = 1, bootLineA = 0, overDotA = 0;
       if (FX && fx.bootAt) {
         const t2 = tNow - fx.bootAt;
-        if (t2 < 0 || t2 >= 260) fx.bootAt = 0;
-        else {
+        if (t2 >= 0 && t2 < 260) {
           bookE = fxOutBack(t2 / 260);
           if (t2 < 120) bootLineA = 0.8 * (1 - t2 / 120);
         }
@@ -2043,8 +3142,7 @@ at init and on every language switch. -->
       let shook = false;
       if (FX && fx.shakeAmp > 0) {
         const st = tNow - fx.shakeT0;
-        if (st < 0 || st > fx.shakeDur) fx.shakeAmp = 0;
-        else {
+        if (st >= 0 && st <= fx.shakeDur) {
           const d = fx.shakeAmp * Math.exp(-st / (fx.shakeDur / 3));
           bctx.translate(d * Math.sin(st * 2 * Math.PI * 20 / 1e3), d * Math.cos(st * 2 * Math.PI * 20 / 1e3));
           shook = true;
@@ -2053,8 +3151,7 @@ at init and on every language switch. -->
       let punchS = 1, punchCX = 0, punchCY = 0;
       if (FX && fx.slamFxAt) {
         const t2 = tNow - fx.slamFxAt;
-        if (t2 < 0 || t2 >= 240) fx.slamFxAt = 0;
-        else {
+        if (t2 >= 0 && t2 < 240) {
           const q = 1 - t2 / 240;
           punchS = 1 + 0.08 * q * q;
           punchCX = COLS * CELL / 2;
@@ -2077,32 +3174,18 @@ at init and on every language switch. -->
         bctx.translate(-punchCX, -punchCY);
         shook = true;
       }
-      let wobActive = false;
-      if (FX && punchS === 1) {
-        for (let i = 0; i < COLS; i++) {
-          const t2 = tNow - fx.wobT0[i];
-          if (fx.wobAmp[i] > 0 && t2 >= 0 && t2 < 250) {
-            fx.wobOff[i] = fx.wobAmp[i] * Math.sin(t2 * 0.045) * Math.exp(-t2 / 60);
-            wobActive = true;
-          } else fx.wobOff[i] = 0;
-        }
-      }
       if (FX) {
-        if (fx.palT0) {
-          const t2 = tNow - fx.palT0;
-          if (t2 >= 800) {
-            fx.curHue = fx.hueTo;
-            fx.palT0 = 0;
-          } else if (t2 >= 0) {
-            const q = t2 / 800;
-            fx.curHue = fx.hueFrom + (fx.hueTo - fx.hueFrom) * (1 - Math.pow(1 - q, 3));
-          }
-        }
         const hue = ((fx.curHue | 0) % 360 + 360) % 360;
         bctx.globalAlpha = 0.05 * FX;
         bctx.fillStyle = palWash(hue);
         bctx.fillRect(0, 0, COLS * CELL, ROWS * CELL);
         bctx.globalAlpha = 1;
+      }
+      return { bootLineA, overDotA, shook, punchS };
+    }
+    function drawGrid() {
+      if (FX) {
+        const hue = ((fx.curHue | 0) % 360 + 360) % 360;
         bctx.strokeStyle = palGrid(hue);
       } else bctx.strokeStyle = "rgba(255,255,255,.05)";
       for (let x = 1; x < COLS; x++) {
@@ -2117,472 +3200,279 @@ at init and on every language switch. -->
         bctx.lineTo(COLS * CELL, y * CELL);
         bctx.stroke();
       }
-      let squash = null;
-      if (FX && fx.lockFx) {
-        const lt = tNow - fx.lockFx.t0;
-        if (lt < 0 || lt >= 150) fx.lockFx = null;
-        else if (lt < 100) squash = lt;
+    }
+    function drawGhost() {
+      if (FX && S.pendingLock) {
+        for (let i = 0; i < 2; i++) {
+          const tr = fx.trail[i];
+          if (!tr.t0 || !tr.m) continue;
+          const tt = performance.now() - tr.t0;
+          if (tt < 0 || tt > GLIDE_MS) continue;
+          tr.m.forEach((r, y) => r.forEach((v, x) => {
+            if (v && tr.y + y >= 0) cell(bctx, (tr.x + x) * CELL, (tr.y + y) * CELL, S.cur.c, CELL, TRAIL_A[i] * FX);
+          }));
+        }
       }
-      const clearRows = anim ? anim.rows : [];
-      const p = anim ? anim.t / anim.dur : 0;
-      grid.forEach((row, y) => row.forEach((v, x) => {
-        if (!v) return;
-        const bx = wobActive ? x * CELL + fx.wobOff[x] : x * CELL;
-        if (clearRows.includes(y)) {
-          const a = Math.max(0, 1 - p);
-          cell(bctx, bx, y * CELL, v, CELL, a, (1 - a) * 10);
-          bctx.globalAlpha = a * 0.8;
-          bctx.fillStyle = "#ffffff";
-          bctx.fillRect(bx, y * CELL, CELL - 1, CELL - 1);
-          bctx.globalAlpha = 1;
-        } else if (squash !== null && y >= fx.lockFx.yLo && y <= fx.lockFx.yHi && fxInLock(x, y)) {
-          const q = squash / 100;
-          const sv = q < 0.5 ? 1 - 0.4 * q : q < 0.8 ? 0.8 + 0.25 * ((q - 0.5) / 0.3) : 1.05 - 0.05 * ((q - 0.8) / 0.2);
-          const w = (CELL - 1) * (1.6 - 0.6 * sv), h = (CELL - 1) * sv;
-          const cx = bx + (CELL - 1) / 2, yb = y * CELL + (CELL - 1);
-          bctx.globalAlpha = FX;
-          bctx.fillStyle = v;
-          bctx.fillRect(cx - w / 2, yb - h, w, h);
-          bctx.fillStyle = "rgba(255,255,255,.18)";
-          bctx.fillRect(cx - w / 2, yb - h, w, 3);
-          bctx.globalAlpha = 1;
-        } else cell(bctx, bx, y * CELL, v, CELL);
+      const gb = assistActive() && !S.manualRot ? curBest() : null;
+      if (gb) {
+        gb.m.forEach((r, y) => r.forEach((v, x) => {
+          if (v && gb.y + y >= 0) cell(bctx, (gb.x + x) * CELL, (gb.y + y) * CELL, S.cur.c, CELL, 0.22);
+        }));
+        if (gb.clears && gb.clears.length) {
+          bctx.fillStyle = themeState.accentBand;
+          gb.clears.forEach((y) => bctx.fillRect(0, y * CELL, COLS * CELL, CELL - 1));
+        }
+      } else {
+        const gy = ghostY();
+        S.cur.m.forEach((r, y) => r.forEach((v, x) => {
+          if (v && gy + y >= 0) cell(bctx, (S.cur.x + x) * CELL, (gy + y) * CELL, S.cur.c, CELL, 0.22);
+        }));
+      }
+    }
+    function drawPiece() {
+      let px = S.cur.x, py = S.cur.y, mOld = null, fade = 1;
+      if (tween) {
+        const p = Math.min(1, (performance.now() - tween.t0) / GLIDE_MS);
+        if (p < 1) {
+          fade = p;
+          mOld = tween.m0;
+          px = tween.x0 + (S.cur.x - tween.x0) * p;
+          py = tween.y0 + (S.cur.y - tween.y0) * p;
+        }
+      }
+      if (mOld) mOld.forEach((r, y) => r.forEach((v, x) => {
+        if (v && py + y >= 0) cell(bctx, (px + x) * CELL, (py + y) * CELL, S.cur.c, CELL, 1 - fade);
       }));
-      if (FX && fx.lockN > 0) {
-        bctx.globalCompositeOperation = "lighter";
-        for (let i = 0; i < fx.lockN; i++) {
-          const c = fx.lockCells[i];
-          if (!c.t0) continue;
-          const t2 = tNow - c.t0;
-          if (t2 < 0 || t2 >= 2e3) {
-            c.t0 = 0;
-            continue;
-          }
-          const gx = fx.lockX0 + c.dx, gy = c.dy;
-          if (gx < 0 || gx >= COLS || gy < 0 || gy >= ROWS || !grid[gy][gx]) continue;
-          const k = t2 / 2e3;
-          bctx.globalAlpha = 0.45 * (1 - k) * (1 - k) * FX;
-          bctx.fillStyle = FX_LIGHT_C[fx.lockC] || "#ffffff";
-          bctx.fillRect(gx * CELL + 1, gy * CELL + 1, CELL - 3, CELL - 3);
+      let popA = fade, popS = 1, popWrapped = false;
+      if (FX && !tween && !S.pendingLock && !S.anim) {
+        const nnow = performance.now();
+        const ts = nnow - fx.spawnFxAt;
+        if (ts >= 0 && ts < 120) {
+          popA = fade * (0.55 + 0.45 * (ts / 120));
+          popS = 1.06 - 0.06 * (ts / 120);
         }
-        bctx.globalCompositeOperation = "source-over";
+        const tr = nnow - fx.rotFxAt;
+        if (tr >= 0 && tr < 70) popS *= 1.05 - 0.05 * (tr / 70);
+        if (popS !== 1) {
+          const cxp = (px + S.cur.m[0].length / 2) * CELL, cyp = (py + S.cur.m.length / 2) * CELL;
+          bctx.save();
+          bctx.translate(cxp, cyp);
+          bctx.scale(popS, popS);
+          bctx.translate(-cxp, -cyp);
+          popWrapped = true;
+        }
+      }
+      S.cur.m.forEach((r, y) => r.forEach((v, x) => {
+        if (v && py + y >= 0) cell(bctx, (px + x) * CELL, (py + y) * CELL, S.cur.c, CELL, popA);
+      }));
+      if (popWrapped) bctx.restore();
+    }
+    function drawItemTelegraph(tNow) {
+      bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
+      const cells = itemPreviewCells2();
+      if (cells.length) {
+        let armE = 1;
+        if (FX && fx.armAt) {
+          const at = tNow - fx.armAt;
+          if (at >= 0 && at < 160) {
+            const q = at / 160;
+            armE = 1 - (1 - q) * (1 - q) * (1 - q);
+          }
+        }
+        bctx.globalAlpha = armE;
+        bctx.fillStyle = themeState.accentBand;
+        for (const c of cells) bctx.fillRect(c.x * CELL, c.y * CELL, CELL, CELL - 1);
         bctx.globalAlpha = 1;
+        const xs = cells.map((c) => c.x), ys = cells.map((c) => c.y);
+        const xl = Math.min.apply(null, xs), xh = Math.max.apply(null, xs);
+        const yl = Math.min.apply(null, ys), yh = Math.max.apply(null, ys);
+        bctx.strokeStyle = themeState.accent;
+        bctx.lineWidth = 2;
+        const rx = xl * CELL + 1, ry = yl * CELL + 1;
+        const rw = (xh - xl + 1) * CELL - 2, rh = (yh - yl + 1) * CELL - 2;
+        if (armE !== 1) {
+          const ocx = rx + rw / 2, ocy = ry + rh / 2, os = 1.05 - 0.05 * armE;
+          bctx.save();
+          bctx.translate(ocx, ocy);
+          bctx.scale(os, os);
+          bctx.translate(-ocx, -ocy);
+          bctx.strokeRect(rx, ry, rw, rh);
+          bctx.restore();
+        } else bctx.strokeRect(rx, ry, rw, rh);
       }
-      if (FX && fx.wave.t0) {
-        const t2 = tNow - fx.wave.t0;
-        if (t2 < 0 || t2 >= 260) fx.wave.t0 = 0;
-        else {
-          const q = t2 / 260, e = 1 - Math.pow(1 - q, 3);
-          const rx = CELL * (0.5 + 3 * e), ry = rx * 0.35;
-          bctx.globalAlpha = 0.45 * (1 - q) * FX;
-          bctx.strokeStyle = "#ffffff";
-          bctx.lineWidth = 2.5 - 2 * q;
-          bctx.beginPath();
-          bctx.ellipse(fx.wave.x, fx.wave.yb, rx, ry, 0, 0, Math.PI * 2);
-          bctx.stroke();
-          if (t2 < 120) {
-            const q2 = t2 / 120;
-            bctx.globalAlpha = 0.35 * (1 - q2) * FX;
-            bctx.lineWidth = 2;
-            bctx.beginPath();
-            bctx.moveTo(fx.wave.xl - 2 * CELL, fx.wave.yb);
-            bctx.lineTo(fx.wave.xr + 2 * CELL, fx.wave.yb);
-            bctx.stroke();
-          }
-          bctx.globalAlpha = 1;
-        }
-      }
+    }
+    function drawClearAnim() {
+      S.anim.parts.forEach((pt) => {
+        bctx.globalAlpha = Math.max(0, pt.life);
+        bctx.fillStyle = pt.c;
+        const s = 2 + S.anim.n;
+        bctx.fillRect(pt.x - s / 2, pt.y - s / 2, s, s);
+        bctx.globalAlpha = 1;
+      });
       if (FX) {
-        for (const d of fx.debris) {
-          if (!d.t0) continue;
-          const t2 = tNow - d.t0;
-          if (t2 < 0 || t2 > 450) {
-            d.t0 = 0;
-            continue;
-          }
-          const ts = t2 / 1e3, q = t2 / 450;
-          bctx.globalAlpha = 0.7 * (1 - q) * FX;
-          bctx.fillStyle = d.c;
-          if (d.sliver) {
-            bctx.fillRect(d.x + d.vx * ts - CELL * 0.45, d.y + d.vy * ts + 250 * ts * ts - CELL * 0.175, CELL * 0.9, CELL * 0.35);
-          } else {
-            bctx.fillRect(d.x + d.vx * ts - 1, d.y + d.vy * ts + 250 * ts * ts - 1, 2, 2);
-          }
-        }
-        bctx.globalAlpha = 1;
-      }
-      if (FX && fx.bombFx.t0) {
-        const t2 = tNow - fx.bombFx.t0;
-        if (t2 < 0 || t2 >= 210) fx.bombFx.t0 = 0;
-        else {
-          const a = (t2 < 30 ? 0.5 * (t2 / 30) : 0.5 * (1 - (t2 - 30) / 180)) * FX;
+        const t2 = S.anim.t;
+        const peak = [0, 0.25, 0.32, 0.4, 0.5][Math.min(4, S.anim.n)] * FX;
+        const a = t2 < 30 ? peak * (t2 / 30) : peak * (1 - (t2 - 30) / (S.anim.dur - 30));
+        if (a > 0) {
           bctx.globalAlpha = a;
           bctx.fillStyle = "#ffffff";
-          for (let gy = fx.bombFx.y0; gy <= fx.bombFx.y1; gy++)
-            for (let gx = fx.bombFx.x0; gx <= fx.bombFx.x1; gx++)
-              bctx.fillRect(gx * CELL + 1, gy * CELL + 1, CELL - 2, CELL - 2);
+          S.anim.rows.forEach((y) => bctx.fillRect(0, y * CELL, COLS * CELL, CELL - 1));
           bctx.globalAlpha = 1;
         }
       }
-      if (FX && fx.bombWave.t0) {
-        const t2 = tNow - fx.bombWave.t0;
-        if (t2 < 0 || t2 >= 280) fx.bombWave.t0 = 0;
-        else {
-          const q = t2 / 280, e = 1 - Math.pow(1 - q, 3);
-          bctx.globalAlpha = 0.55 * (1 - q) * FX;
-          bctx.strokeStyle = "#ffffff";
-          bctx.lineWidth = 3 - 2 * q;
-          bctx.beginPath();
-          bctx.arc(fx.bombWave.x, fx.bombWave.y, CELL * 2.2 * e, 0, Math.PI * 2);
-          bctx.stroke();
-          bctx.globalAlpha = 1;
+    }
+    function drawBanners(tNow, bootLineA, overDotA) {
+      bctx.font = "bold 14px 'Segoe UI', system-ui, sans-serif";
+      bctx.textAlign = "center";
+      for (const pp of fx.popups) {
+        if (!pp.text) continue;
+        const t2 = performance.now() - pp.t0;
+        if (t2 > 650) continue;
+        if (t2 < 0) continue;
+        const q = t2 / 650, ease = 1 - (1 - q) * (1 - q);
+        const pyy = pp.y - 22 * ease;
+        if (fx.comboN >= 4) {
+          bctx.globalAlpha = 0.25 * FX;
+          bctx.fillStyle = "#5eead4";
+          bctx.fillText(pp.text, pp.x - 1, pyy);
+          bctx.fillStyle = "#fb7185";
+          bctx.fillText(pp.text, pp.x + 1, pyy);
         }
-      }
-      if (FX && fx.cutFx.t0) {
-        const t2 = tNow - fx.cutFx.t0;
-        if (t2 < 0 || t2 >= 220) fx.cutFx.t0 = 0;
-        else {
-          const q = t2 / 220;
-          const h = 3 - 2.5 * q;
-          const yMid = fx.cutFx.y * CELL + CELL / 2;
-          bctx.globalAlpha = 0.9 * (1 - q) * FX;
-          bctx.fillStyle = themeState.accent;
-          bctx.fillRect(0, yMid - h / 2, COLS * CELL, h);
-          const s = 3 + 3 * q;
-          bctx.fillRect(0, yMid - s / 2, s, s);
-          bctx.fillRect(COLS * CELL - s, yMid - s / 2, s, s);
-          bctx.globalAlpha = 1;
-        }
-      }
-      if (FX && fx.dust) {
-        const t2 = performance.now() - fx.dust.t0;
-        if (t2 < 0 || t2 >= 130) fx.dust = null;
-        else {
-          const q = t2 / 130, r = CELL * (0.25 + 0.75 * q);
-          bctx.globalAlpha = 0.25 * (1 - q) * FX;
-          bctx.strokeStyle = "#ffffff";
-          bctx.lineWidth = 2;
-          bctx.beginPath();
-          bctx.arc(fx.dust.xl, fx.dust.yb, r, Math.PI / 2, Math.PI * 1.5);
-          bctx.stroke();
-          bctx.beginPath();
-          bctx.arc(fx.dust.xr, fx.dust.yb, r, -Math.PI / 2, Math.PI / 2);
-          bctx.stroke();
-          bctx.globalAlpha = 1;
-        }
-      }
-      if (cur && !gameOver && !anim) {
-        if (FX && pendingLock) {
-          for (let i = 0; i < 2; i++) {
-            const tr = fx.trail[i];
-            if (!tr.t0 || !tr.m) continue;
-            const tt = performance.now() - tr.t0;
-            if (tt < 0 || tt > GLIDE_MS) continue;
-            tr.m.forEach((r, y) => r.forEach((v, x) => {
-              if (v && tr.y + y >= 0) cell(bctx, (tr.x + x) * CELL, (tr.y + y) * CELL, cur.c, CELL, TRAIL_A[i] * FX);
-            }));
-          }
-        }
-        const gb = autoMode && !manualRot ? curBest() : null;
-        if (gb) {
-          gb.m.forEach((r, y) => r.forEach((v, x) => {
-            if (v && gb.y + y >= 0) cell(bctx, (gb.x + x) * CELL, (gb.y + y) * CELL, cur.c, CELL, 0.22);
-          }));
-          if (gb.clears && gb.clears.length) {
-            bctx.fillStyle = themeState.accentBand;
-            gb.clears.forEach((y) => bctx.fillRect(0, y * CELL, COLS * CELL, CELL - 1));
-          }
-        } else {
-          const gy = ghostY();
-          cur.m.forEach((r, y) => r.forEach((v, x) => {
-            if (v && gy + y >= 0) cell(bctx, (cur.x + x) * CELL, (gy + y) * CELL, cur.c, CELL, 0.22);
-          }));
-        }
-        let px = cur.x, py = cur.y, mOld = null, fade = 1;
-        if (tween) {
-          const p2 = Math.min(1, (performance.now() - tween.t0) / GLIDE_MS);
-          if (p2 >= 1) tween = null;
-          else {
-            fade = p2;
-            mOld = tween.m0;
-            px = tween.x0 + (cur.x - tween.x0) * p2;
-            py = tween.y0 + (cur.y - tween.y0) * p2;
-            if (FX && pendingLock && p2 >= 0.45 && !fx.trail[1].t0) {
-              fx.trail[1].x = px;
-              fx.trail[1].y = py;
-              fx.trail[1].t0 = performance.now();
-              fx.trail[1].m = cur.m;
-            }
-          }
-        }
-        if (mOld) mOld.forEach((r, y) => r.forEach((v, x) => {
-          if (v && py + y >= 0) cell(bctx, (px + x) * CELL, (py + y) * CELL, cur.c, CELL, 1 - fade);
-        }));
-        let popA = fade, popS = 1, popWrapped = false;
-        if (FX && !tween && !pendingLock && !anim) {
-          const nnow = performance.now();
-          const ts = nnow - fx.spawnFxAt;
-          if (ts >= 0 && ts < 120) {
-            popA = fade * (0.55 + 0.45 * (ts / 120));
-            popS = 1.06 - 0.06 * (ts / 120);
-          }
-          const tr = nnow - fx.rotFxAt;
-          if (tr >= 0 && tr < 70) popS *= 1.05 - 0.05 * (tr / 70);
-          if (popS !== 1) {
-            const cxp = (px + cur.m[0].length / 2) * CELL, cyp = (py + cur.m.length / 2) * CELL;
-            bctx.save();
-            bctx.translate(cxp, cyp);
-            bctx.scale(popS, popS);
-            bctx.translate(-cxp, -cyp);
-            popWrapped = true;
-          }
-        }
-        cur.m.forEach((r, y) => r.forEach((v, x) => {
-          if (v && py + y >= 0) cell(bctx, (px + x) * CELL, (py + y) * CELL, cur.c, CELL, popA);
-        }));
-        if (popWrapped) bctx.restore();
-      }
-      if (itemTarget) {
-        bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
-        const cells = itemPreviewCells();
-        if (cells.length) {
-          let armE = 1;
-          if (FX && fx.armAt) {
-            const at = tNow - fx.armAt;
-            if (at < 0 || at >= 160) fx.armAt = 0;
-            else {
-              const q = at / 160;
-              armE = 1 - (1 - q) * (1 - q) * (1 - q);
-            }
-          }
-          bctx.globalAlpha = armE;
-          bctx.fillStyle = themeState.accentBand;
-          for (const c of cells) bctx.fillRect(c.x * CELL, c.y * CELL, CELL, CELL - 1);
-          bctx.globalAlpha = 1;
-          const xs = cells.map((c) => c.x), ys = cells.map((c) => c.y);
-          const xl = Math.min.apply(null, xs), xh = Math.max.apply(null, xs);
-          const yl = Math.min.apply(null, ys), yh = Math.max.apply(null, ys);
-          bctx.strokeStyle = themeState.accent;
-          bctx.lineWidth = 2;
-          const rx = xl * CELL + 1, ry = yl * CELL + 1;
-          const rw = (xh - xl + 1) * CELL - 2, rh = (yh - yl + 1) * CELL - 2;
-          if (armE !== 1) {
-            const ocx = rx + rw / 2, ocy = ry + rh / 2, os = 1.05 - 0.05 * armE;
-            bctx.save();
-            bctx.translate(ocx, ocy);
-            bctx.scale(os, os);
-            bctx.translate(-ocx, -ocy);
-            bctx.strokeRect(rx, ry, rw, rh);
-            bctx.restore();
-          } else bctx.strokeRect(rx, ry, rw, rh);
-        }
-      }
-      if (FX && fx.refuseFx.t0) {
-        const rt = tNow - fx.refuseFx.t0;
-        if (rt < 0 || rt >= 250) fx.refuseFx.t0 = 0;
-        else {
-          bctx.globalAlpha = 0.35 * (1 - rt / 250) * FX;
-          bctx.fillStyle = "#ff5470";
-          if (fx.refuseFx.kind === "bomb") {
-            for (let dy = -1; dy <= 1; dy++)
-              for (let dx = -1; dx <= 1; dx++) {
-                const nx = fx.refuseFx.x + dx, ny = fx.refuseFx.y + dy;
-                if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS)
-                  bctx.fillRect(nx * CELL, ny * CELL, CELL, CELL - 1);
-              }
-          } else {
-            for (let nx = 0; nx < COLS; nx++) bctx.fillRect(nx * CELL, fx.refuseFx.y * CELL, CELL, CELL - 1);
-          }
-          bctx.globalAlpha = 1;
-        }
-      }
-      if (anim) {
-        anim.parts.forEach((pt) => {
-          bctx.globalAlpha = Math.max(0, pt.life);
-          bctx.fillStyle = pt.c;
-          const s = 2 + anim.n;
-          bctx.fillRect(pt.x - s / 2, pt.y - s / 2, s, s);
-          bctx.globalAlpha = 1;
-        });
-        if (FX) {
-          const t2 = anim.t;
-          const peak = [0, 0.25, 0.32, 0.4, 0.5][Math.min(4, anim.n)] * FX;
-          const a = t2 < 30 ? peak * (t2 / 30) : peak * (1 - (t2 - 30) / (anim.dur - 30));
-          if (a > 0) {
-            bctx.globalAlpha = a;
-            bctx.fillStyle = "#ffffff";
-            anim.rows.forEach((y) => bctx.fillRect(0, y * CELL, COLS * CELL, CELL - 1));
-            bctx.globalAlpha = 1;
-          }
-        }
-      }
-      if (shook) bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
-      if (FX && fxOverlayCv) {
-        bctx.drawImage(fxOverlayCv, 0, 0, COLS * CELL, ROWS * CELL);
-        fx.dbg.cabinet++;
-      }
-      if (FX) {
-        bctx.font = "bold 14px 'Segoe UI', system-ui, sans-serif";
-        bctx.textAlign = "center";
-        for (const pp of fx.popups) {
-          if (!pp.text) continue;
-          const t2 = performance.now() - pp.t0;
-          if (t2 > 650) {
-            pp.text = "";
-            continue;
-          }
-          if (t2 < 0) continue;
-          const q = t2 / 650, ease = 1 - (1 - q) * (1 - q);
-          const pyy = pp.y - 22 * ease;
-          if (fx.comboN >= 4) {
-            bctx.globalAlpha = 0.25 * FX;
-            bctx.fillStyle = "#5eead4";
-            bctx.fillText(pp.text, pp.x - 1, pyy);
-            bctx.fillStyle = "#fb7185";
-            bctx.fillText(pp.text, pp.x + 1, pyy);
-          }
-          bctx.globalAlpha = 0.9 * (1 - ease) * FX;
-          bctx.fillStyle = "#ffffff";
-          bctx.fillText(pp.text, pp.x, pyy);
-        }
-        bctx.globalAlpha = 1;
-        if (fx.comboN >= 2 && fx.comboFxAt) {
-          const t2 = performance.now() - fx.comboFxAt;
-          if (t2 >= 0 && t2 < 450) {
-            let a = 0.7 * FX, s = 1;
-            if (t2 < 80) s = 0.8 + 0.2 * (t2 / 80);
-            if (t2 > 250) a *= 1 - (t2 - 250) / 200;
-            bctx.save();
-            bctx.translate(4, 16);
-            bctx.scale(s, s);
-            bctx.globalAlpha = a;
-            bctx.fillStyle = fx.comboN >= 5 ? "#5eead4" : "#ffffff";
-            bctx.font = "bold 12px 'Segoe UI', system-ui, sans-serif";
-            bctx.textAlign = "left";
-            bctx.fillText("COMBO x" + fx.comboN, 0, 0);
-            bctx.restore();
-            bctx.globalAlpha = 1;
-          }
-        }
-        if (fx.comboRingAt) {
-          const t2 = performance.now() - fx.comboRingAt;
-          if (t2 < 0 || t2 >= 300) fx.comboRingAt = 0;
-          else {
-            const q = t2 / 300;
-            bctx.globalAlpha = 0.5 * (1 - q) * FX;
-            bctx.strokeStyle = "#5eead4";
-            bctx.lineWidth = 2;
-            bctx.beginPath();
-            bctx.arc(30, 14, 10 + 50 * q, 0, Math.PI * 2);
-            bctx.stroke();
-            bctx.globalAlpha = 1;
-          }
-        }
-        if (fx.comboHexAt) {
-          const t2 = performance.now() - fx.comboHexAt;
-          if (t2 < 0 || t2 >= 350) fx.comboHexAt = 0;
-          else {
-            const q = t2 / 350, r = COLS * CELL * (0.3 + 0.6 * q);
-            const cxh = COLS * CELL / 2, cyh = ROWS * CELL / 2;
-            bctx.globalAlpha = 0.3 * (1 - q) * FX;
-            bctx.strokeStyle = "#c084fc";
-            bctx.lineWidth = 2;
-            bctx.beginPath();
-            for (let i = 0; i <= 6; i++) {
-              const a = i * Math.PI / 3;
-              const hx = cxh + r * Math.cos(a), hy = cyh + r * Math.sin(a);
-              if (i === 0) bctx.moveTo(hx, hy);
-              else bctx.lineTo(hx, hy);
-            }
-            bctx.stroke();
-            bctx.globalAlpha = 1;
-          }
-        }
-        if (fx.levelFxAt) {
-          const t2 = performance.now() - fx.levelFxAt;
-          if (t2 >= 0 && t2 < 820) {
-            let a;
-            if (t2 < 120) a = 0.85 * (t2 / 120);
-            else if (t2 < 520) a = 0.85;
-            else a = 0.85 * (1 - (t2 - 520) / 300);
-            bctx.save();
-            bctx.translate(COLS * CELL / 2, ROWS * CELL / 2);
-            const s = 1 + 0.04 * (t2 / 820);
-            bctx.scale(s, s);
-            bctx.globalAlpha = a * FX;
-            bctx.fillStyle = "#ffffff";
-            bctx.font = "bold 22px 'Segoe UI', system-ui, sans-serif";
-            bctx.textAlign = "center";
-            bctx.fillText("LEVEL " + fx.levelNum, 0, 0);
-            bctx.restore();
-            bctx.globalAlpha = 1;
-          }
-        }
-        if (fx.pcBannerAt) {
-          const t2 = performance.now() - fx.pcBannerAt;
-          if (t2 >= 0 && t2 < 900) {
-            let a;
-            if (t2 < 120) a = 0.9 * (t2 / 120);
-            else if (t2 < 600) a = 0.9;
-            else a = 0.9 * (1 - (t2 - 600) / 300);
-            bctx.save();
-            bctx.translate(COLS * CELL / 2, ROWS * CELL * 0.38);
-            bctx.globalAlpha = a * FX;
-            bctx.fillStyle = "#facc15";
-            bctx.font = "bold 20px 'Segoe UI', system-ui, sans-serif";
-            bctx.textAlign = "center";
-            bctx.fillText("PERFECT CLEAR", 0, 0);
-            bctx.restore();
-            bctx.globalAlpha = 1;
-          }
-        }
-        {
-          const dt = fx.dangerLastT ? Math.min(tNow - fx.dangerLastT, 250) : 16;
-          fx.dangerLastT = tNow;
-          const tgt = fx.dangerOn ? 1 : 0;
-          fx.dangerLevel += (tgt - fx.dangerLevel) * Math.min(1, dt / 400);
-          if (fx.dangerLevel > 4e-3) {
-            const a = 0.1 * FX * fx.dangerLevel * (0.5 + 0.5 * Math.sin(tNow * 2 * Math.PI / 1600));
-            const W = COLS * CELL, H = ROWS * CELL;
-            bctx.fillStyle = "#ef4444";
-            bctx.globalAlpha = a;
-            bctx.fillRect(0, 0, W, 6);
-            bctx.fillRect(0, H - 8, W, 8);
-            bctx.fillRect(0, 0, 5, H);
-            bctx.fillRect(W - 5, 0, 5, H);
-            bctx.globalAlpha = 1;
-          }
-        }
-        if (bootLineA > 0) {
-          bctx.globalAlpha = bootLineA * FX;
-          bctx.fillStyle = "#ffffff";
-          bctx.fillRect(0, ROWS * CELL / 2 - 1, COLS * CELL, 2);
-          bctx.globalAlpha = 1;
-        }
-        if (overDotA > 0) {
-          bctx.globalAlpha = overDotA * FX;
-          bctx.fillStyle = "#ffffff";
-          bctx.fillRect(COLS * CELL / 2 - 2, ROWS * CELL / 2 - 2, 4, 4);
-          bctx.globalAlpha = 1;
-        }
-      }
-      if (sprintMode) {
-        bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
-        bctx.font = "bold 12px 'Segoe UI', system-ui, sans-serif";
-        bctx.textAlign = "left";
+        bctx.globalAlpha = 0.9 * (1 - ease) * FX;
         bctx.fillStyle = "#ffffff";
-        const left = Math.max(0, sprintGoal - lines);
-        const ms = sprintDone ? sprintFinalMs : performance.now() - sprintT0;
-        bctx.fillText(left + " LEFT   " + (ms / 1e3).toFixed(1) + "s", 6, 14);
+        bctx.fillText(pp.text, pp.x, pyy);
       }
-      hctx.setTransform(miniDpr, 0, 0, miniDpr, 0, 0);
-      drawMini(hctx, holdCv, holdType, 34, 34);
+      bctx.globalAlpha = 1;
+      if (fx.comboN >= 2 && fx.comboFxAt) {
+        const t2 = performance.now() - fx.comboFxAt;
+        if (t2 >= 0 && t2 < 450) {
+          let a = 0.7 * FX, s = 1;
+          if (t2 < 80) s = 0.8 + 0.2 * (t2 / 80);
+          if (t2 > 250) a *= 1 - (t2 - 250) / 200;
+          bctx.save();
+          bctx.translate(4, 16);
+          bctx.scale(s, s);
+          bctx.globalAlpha = a;
+          bctx.fillStyle = fx.comboN >= 5 ? "#5eead4" : "#ffffff";
+          bctx.font = "bold 12px 'Segoe UI', system-ui, sans-serif";
+          bctx.textAlign = "left";
+          bctx.fillText("COMBO x" + fx.comboN, 0, 0);
+          bctx.restore();
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (fx.comboRingAt) {
+        const t2 = performance.now() - fx.comboRingAt;
+        if (t2 >= 0 && t2 < 300) {
+          const q = t2 / 300;
+          bctx.globalAlpha = 0.5 * (1 - q) * FX;
+          bctx.strokeStyle = "#5eead4";
+          bctx.lineWidth = 2;
+          bctx.beginPath();
+          bctx.arc(30, 14, 10 + 50 * q, 0, Math.PI * 2);
+          bctx.stroke();
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (fx.comboHexAt) {
+        const t2 = performance.now() - fx.comboHexAt;
+        if (t2 >= 0 && t2 < 350) {
+          const q = t2 / 350, r = COLS * CELL * (0.3 + 0.6 * q);
+          const cxh = COLS * CELL / 2, cyh = ROWS * CELL / 2;
+          bctx.globalAlpha = 0.3 * (1 - q) * FX;
+          bctx.strokeStyle = "#c084fc";
+          bctx.lineWidth = 2;
+          bctx.beginPath();
+          for (let i = 0; i <= 6; i++) {
+            const a = i * Math.PI / 3;
+            const hx = cxh + r * Math.cos(a), hy = cyh + r * Math.sin(a);
+            if (i === 0) bctx.moveTo(hx, hy);
+            else bctx.lineTo(hx, hy);
+          }
+          bctx.stroke();
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (fx.levelFxAt) {
+        const t2 = performance.now() - fx.levelFxAt;
+        if (t2 >= 0 && t2 < 820) {
+          let a;
+          if (t2 < 120) a = 0.85 * (t2 / 120);
+          else if (t2 < 520) a = 0.85;
+          else a = 0.85 * (1 - (t2 - 520) / 300);
+          bctx.save();
+          bctx.translate(COLS * CELL / 2, ROWS * CELL / 2);
+          const s = 1 + 0.04 * (t2 / 820);
+          bctx.scale(s, s);
+          bctx.globalAlpha = a * FX;
+          bctx.fillStyle = "#ffffff";
+          bctx.font = "bold 22px 'Segoe UI', system-ui, sans-serif";
+          bctx.textAlign = "center";
+          bctx.fillText("LEVEL " + fx.levelNum, 0, 0);
+          bctx.restore();
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (fx.pcBannerAt) {
+        const t2 = performance.now() - fx.pcBannerAt;
+        if (t2 >= 0 && t2 < 900) {
+          let a;
+          if (t2 < 120) a = 0.9 * (t2 / 120);
+          else if (t2 < 600) a = 0.9;
+          else a = 0.9 * (1 - (t2 - 600) / 300);
+          bctx.save();
+          bctx.translate(COLS * CELL / 2, ROWS * CELL * 0.38);
+          bctx.globalAlpha = a * FX;
+          bctx.fillStyle = "#facc15";
+          bctx.font = "bold 20px 'Segoe UI', system-ui, sans-serif";
+          bctx.textAlign = "center";
+          bctx.fillText("PERFECT CLEAR", 0, 0);
+          bctx.restore();
+          bctx.globalAlpha = 1;
+        }
+      }
+      {
+        if (fx.dangerLevel > 4e-3) {
+          const a = 0.1 * FX * fx.dangerLevel * (0.5 + 0.5 * Math.sin(tNow * 2 * Math.PI / 1600));
+          const W = COLS * CELL, H = ROWS * CELL;
+          bctx.fillStyle = "#ef4444";
+          bctx.globalAlpha = a;
+          bctx.fillRect(0, 0, W, 6);
+          bctx.fillRect(0, H - 8, W, 8);
+          bctx.fillRect(0, 0, 5, H);
+          bctx.fillRect(W - 5, 0, 5, H);
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (bootLineA > 0) {
+        bctx.globalAlpha = bootLineA * FX;
+        bctx.fillStyle = "#ffffff";
+        bctx.fillRect(0, ROWS * CELL / 2 - 1, COLS * CELL, 2);
+        bctx.globalAlpha = 1;
+      }
+      if (overDotA > 0) {
+        bctx.globalAlpha = overDotA * FX;
+        bctx.fillStyle = "#ffffff";
+        bctx.fillRect(COLS * CELL / 2 - 2, ROWS * CELL / 2 - 2, 4, 4);
+        bctx.globalAlpha = 1;
+      }
+    }
+    function drawHud() {
+      bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
+      bctx.font = "bold 12px 'Segoe UI', system-ui, sans-serif";
+      bctx.textAlign = "left";
+      bctx.fillStyle = "#ffffff";
+      const left = Math.max(0, S.sprintGoal - S.lines);
+      const ms = S.sprintDone ? S.sprintFinalMs : (S.simTick - S.sprintStartTick) * SIM_DT;
+      bctx.fillText(left + " LEFT   " + (ms / 1e3).toFixed(1) + "s", 6, 14);
+    }
+    function drawNext() {
       nctx.setTransform(miniDpr, 0, 0, miniDpr, 0, 0);
       const NW = nextCv.width / miniDpr, NH = nextCv.height / miniDpr;
       nctx.clearRect(0, 0, NW, NH);
-      if (FX && queue.length) {
+      if (FX && S.queue.length) {
         nctx.globalAlpha = 0.12;
-        nctx.fillStyle = SHAPES[queue[0]].c;
+        nctx.fillStyle = SHAPES[S.queue[0]].c;
         nctx.fillRect(0, 0, NW / 3, NH);
         nctx.globalAlpha = 1;
         nctx.fillStyle = "rgba(255,255,255,.06)";
@@ -2598,7 +3488,7 @@ at init and on every language switch. -->
           slot0a = 0.35 + 0.65 * e;
         }
       }
-      queue.slice(0, 3).forEach((t2, i) => {
+      S.queue.slice(0, 3).forEach((t2, i) => {
         const s = SHAPES[t2], m = s.m;
         const slotW = NW / 3;
         const rows = m.filter((r) => r.some((v) => v)).length;
@@ -2631,64 +3521,237 @@ at init and on every language switch. -->
         if (wrapped) nctx.restore();
       });
     }
-    function ghostY() {
-      let dy = 0;
-      while (!collide(cur, 0, dy + 1)) dy++;
-      return cur.y + dy;
+    function draw() {
+      const tNow = performance.now();
+      const bg = drawBoardBg(tNow);
+      drawGrid();
+      const punchS = bg.punchS;
+      const bootLineA = bg.bootLineA, overDotA = bg.overDotA;
+      const shook = bg.shook;
+      const wobOn = FX && punchS === 1;
+      let squash = null;
+      if (FX && fx.lockFx) {
+        const lt = tNow - fx.lockFx.t0;
+        if (lt >= 0 && lt < 100) squash = lt;
+      }
+      const clearRows = S.anim ? S.anim.rows : [];
+      const p = S.anim ? S.anim.t / S.anim.dur : 0;
+      for (let idx = 0; idx < ROWS * COLS; idx++) {
+        const cid = S.cells[idx];
+        if (!cid) continue;
+        const v = get(S.world, cid, "Block").kind;
+        if (!v) continue;
+        const x = idx % COLS, y = (idx - idx % COLS) / COLS;
+        const bx = wobOn ? x * CELL + fx.wobOff[x] : x * CELL;
+        if (clearRows.includes(y)) {
+          const a = Math.max(0, 1 - p);
+          cell(bctx, bx, y * CELL, v, CELL, a, (1 - a) * 10);
+          bctx.globalAlpha = a * 0.8;
+          bctx.fillStyle = "#ffffff";
+          bctx.fillRect(bx, y * CELL, CELL - 1, CELL - 1);
+          bctx.globalAlpha = 1;
+        } else if (squash !== null && y >= fx.lockFx.yLo && y <= fx.lockFx.yHi && fxInLock(x, y)) {
+          const q = squash / 100;
+          const sv = q < 0.5 ? 1 - 0.4 * q : q < 0.8 ? 0.8 + 0.25 * ((q - 0.5) / 0.3) : 1.05 - 0.05 * ((q - 0.8) / 0.2);
+          const w = (CELL - 1) * (1.6 - 0.6 * sv), h = (CELL - 1) * sv;
+          const cx = bx + (CELL - 1) / 2, yb = y * CELL + (CELL - 1);
+          bctx.globalAlpha = FX;
+          bctx.fillStyle = v;
+          bctx.fillRect(cx - w / 2, yb - h, w, h);
+          bctx.fillStyle = "rgba(255,255,255,.18)";
+          bctx.fillRect(cx - w / 2, yb - h, w, 3);
+          bctx.globalAlpha = 1;
+        } else cell(bctx, bx, y * CELL, v, CELL);
+      }
+      if (FX && fx.lockN > 0) {
+        bctx.globalCompositeOperation = "lighter";
+        for (let i = 0; i < fx.lockN; i++) {
+          const c = fx.lockCells[i];
+          if (!c.t0) continue;
+          const t2 = tNow - c.t0;
+          if (t2 < 0 || t2 >= 2e3) continue;
+          const gx = fx.lockX0 + c.dx, gy = c.dy;
+          if (gx < 0 || gx >= COLS || gy < 0 || gy >= ROWS || !cellKindAt(S, gx, gy)) continue;
+          const k = t2 / 2e3;
+          bctx.globalAlpha = 0.45 * (1 - k) * (1 - k) * FX;
+          bctx.fillStyle = FX_LIGHT_C[fx.lockC] || "#ffffff";
+          bctx.fillRect(gx * CELL + 1, gy * CELL + 1, CELL - 3, CELL - 3);
+        }
+        bctx.globalCompositeOperation = "source-over";
+        bctx.globalAlpha = 1;
+      }
+      if (FX && fx.wave.t0) {
+        const t2 = tNow - fx.wave.t0;
+        if (t2 >= 0 && t2 < 260) {
+          const q = t2 / 260, e = 1 - Math.pow(1 - q, 3);
+          const rx = CELL * (0.5 + 3 * e), ry = rx * 0.35;
+          bctx.globalAlpha = 0.45 * (1 - q) * FX;
+          bctx.strokeStyle = "#ffffff";
+          bctx.lineWidth = 2.5 - 2 * q;
+          bctx.beginPath();
+          bctx.ellipse(fx.wave.x, fx.wave.yb, rx, ry, 0, 0, Math.PI * 2);
+          bctx.stroke();
+          if (t2 < 120) {
+            const q2 = t2 / 120;
+            bctx.globalAlpha = 0.35 * (1 - q2) * FX;
+            bctx.lineWidth = 2;
+            bctx.beginPath();
+            bctx.moveTo(fx.wave.xl - 2 * CELL, fx.wave.yb);
+            bctx.lineTo(fx.wave.xr + 2 * CELL, fx.wave.yb);
+            bctx.stroke();
+          }
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (FX) {
+        for (const d of fx.debris) {
+          if (!d.t0) continue;
+          const t2 = tNow - d.t0;
+          if (t2 < 0 || t2 > 450) continue;
+          const ts = t2 / 1e3, q = t2 / 450;
+          bctx.globalAlpha = 0.7 * (1 - q) * FX;
+          bctx.fillStyle = d.c;
+          if (d.sliver) {
+            bctx.fillRect(d.x + d.vx * ts - CELL * 0.45, d.y + d.vy * ts + 250 * ts * ts - CELL * 0.175, CELL * 0.9, CELL * 0.35);
+          } else {
+            bctx.fillRect(d.x + d.vx * ts - 1, d.y + d.vy * ts + 250 * ts * ts - 1, 2, 2);
+          }
+        }
+        bctx.globalAlpha = 1;
+      }
+      if (FX && fx.bombFx.t0) {
+        const t2 = tNow - fx.bombFx.t0;
+        if (t2 >= 0 && t2 < 210) {
+          const a = (t2 < 30 ? 0.5 * (t2 / 30) : 0.5 * (1 - (t2 - 30) / 180)) * FX;
+          bctx.globalAlpha = a;
+          bctx.fillStyle = "#ffffff";
+          for (let gy = fx.bombFx.y0; gy <= fx.bombFx.y1; gy++)
+            for (let gx = fx.bombFx.x0; gx <= fx.bombFx.x1; gx++)
+              bctx.fillRect(gx * CELL + 1, gy * CELL + 1, CELL - 2, CELL - 2);
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (FX && fx.bombWave.t0) {
+        const t2 = tNow - fx.bombWave.t0;
+        if (t2 >= 0 && t2 < 280) {
+          const q = t2 / 280, e = 1 - Math.pow(1 - q, 3);
+          bctx.globalAlpha = 0.55 * (1 - q) * FX;
+          bctx.strokeStyle = "#ffffff";
+          bctx.lineWidth = 3 - 2 * q;
+          bctx.beginPath();
+          bctx.arc(fx.bombWave.x, fx.bombWave.y, CELL * 2.2 * e, 0, Math.PI * 2);
+          bctx.stroke();
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (FX && fx.cutFx.t0) {
+        const t2 = tNow - fx.cutFx.t0;
+        if (t2 >= 0 && t2 < 220) {
+          const q = t2 / 220;
+          const h = 3 - 2.5 * q;
+          const yMid = fx.cutFx.y * CELL + CELL / 2;
+          bctx.globalAlpha = 0.9 * (1 - q) * FX;
+          bctx.fillStyle = themeState.accent;
+          bctx.fillRect(0, yMid - h / 2, COLS * CELL, h);
+          const s = 3 + 3 * q;
+          bctx.fillRect(0, yMid - s / 2, s, s);
+          bctx.fillRect(COLS * CELL - s, yMid - s / 2, s, s);
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (FX && fx.dust) {
+        const t2 = performance.now() - fx.dust.t0;
+        if (t2 >= 0 && t2 < 130) {
+          const q = t2 / 130, r = CELL * (0.25 + 0.75 * q);
+          bctx.globalAlpha = 0.25 * (1 - q) * FX;
+          bctx.strokeStyle = "#ffffff";
+          bctx.lineWidth = 2;
+          bctx.beginPath();
+          bctx.arc(fx.dust.xl, fx.dust.yb, r, Math.PI / 2, Math.PI * 1.5);
+          bctx.stroke();
+          bctx.beginPath();
+          bctx.arc(fx.dust.xr, fx.dust.yb, r, -Math.PI / 2, Math.PI / 2);
+          bctx.stroke();
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (S.cur && !S.gameOver && !S.anim) {
+        drawGhost();
+        drawPiece();
+      }
+      if (S.itemTarget) drawItemTelegraph(tNow);
+      if (FX && fx.refuseFx.t0) {
+        const rt = tNow - fx.refuseFx.t0;
+        if (rt >= 0 && rt < 250) {
+          bctx.globalAlpha = 0.35 * (1 - rt / 250) * FX;
+          bctx.fillStyle = "#ff5470";
+          if (fx.refuseFx.kind === "bomb") {
+            for (let dy = -1; dy <= 1; dy++)
+              for (let dx = -1; dx <= 1; dx++) {
+                const nx = fx.refuseFx.x + dx, ny = fx.refuseFx.y + dy;
+                if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS)
+                  bctx.fillRect(nx * CELL, ny * CELL, CELL, CELL - 1);
+              }
+          } else {
+            for (let nx = 0; nx < COLS; nx++) bctx.fillRect(nx * CELL, fx.refuseFx.y * CELL, CELL, CELL - 1);
+          }
+          bctx.globalAlpha = 1;
+        }
+      }
+      if (S.anim) drawClearAnim();
+      if (shook) bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
+      if (FX && fxOverlayCv) {
+        bctx.drawImage(fxOverlayCv, 0, 0, COLS * CELL, ROWS * CELL);
+        fx.dbg.cabinet++;
+      }
+      if (FX) drawBanners(tNow, bootLineA, overDotA);
+      if (S.sprintMode) drawHud();
+      hctx.setTransform(miniDpr, 0, 0, miniDpr, 0, 0);
+      drawMini(hctx, holdCv, S.holdType, 34, 34);
+      drawNext();
     }
+    function ghostY() {
+      return dropY(gridView(S), S.cur.m, S.cur.x, S.cur.y);
+    }
+    const SIM_DT = 1e3 / 60;
     function loop(t2) {
-      if (!running) {
+      if (!S.running) {
         raf = 0;
         return;
       }
       raf = requestAnimationFrame(loop);
-      stepFrame(t2);
+      const dtReal = t2 - S.lastTime;
+      S.acc += Math.min(dtReal, 250);
+      S.lastTime = t2;
+      let stepped = false;
+      while (S.acc >= SIM_DT) {
+        simStep2(SIM_DT);
+        drainEvents();
+        S.acc -= SIM_DT;
+        stepped = true;
+      }
+      if (stepped || S.renderFlag || S.paused || S.gameOver || S.itemTarget) {
+        S.renderFlag = false;
+        fxUpdate(dtReal);
+        draw();
+      }
     }
-    function stepFrame(t2) {
-      if (paused || gameOver) {
-        lastTime = t2;
-        return;
-      }
-      if (itemTarget) {
-        lastTime = t2;
-        draw();
-        return;
-      }
-      const dt = t2 - lastTime;
-      lastTime = t2;
-      if (pendingLock) {
-        if (performance.now() - pendingLock.t0 >= GLIDE_MS) {
-          fxTrailClear();
-          pendingLock = null;
-          doLock();
-        }
-        draw();
-        return;
-      }
-      if (anim) {
-        anim.t += dt;
-        const k = Math.min(dt / 16.667, 3);
-        anim.parts.forEach((pt) => {
-          pt.x += pt.vx * k;
-          pt.y += pt.vy * k;
-          pt.vy += 0.12 * k;
-          pt.life -= 0.02 * k;
-        });
-        if (anim.t >= anim.dur) finishClear();
-        draw();
-        return;
-      }
-      if (cur) {
-        dropTimer += dt;
-        if (dropTimer > dropInterval) {
-          dropTimer = 0;
-          if (!collide(cur, 0, 1)) {
-            cur.y++;
-            bestDirty = true;
-          } else lock();
-        }
-      }
+    function requestRender() {
+      S.renderFlag = true;
+      fxUpdate(performance.now() - S.lastTime);
       draw();
+    }
+    const SIM_STEP_HOOKS = {
+      fxTrailClear,
+      commitGlideLock: () => doLock(),
+      finishClear,
+      onGravityFall: () => {
+        bestDirty = true;
+      },
+      gravityLock: () => lock2()
+    };
+    function simStep2(dt) {
+      simStep(S, dt, SIM_STEP_HOOKS);
     }
     function fireHaptic(kind) {
       if (!hapticsOn) return;
@@ -2747,6 +3810,7 @@ at init and on every language switch. -->
       }
     }
     function bestSprintSave(ms) {
+      if (S.replaying) return;
       try {
         const b = bestSprintLoad();
         if (b == null || ms < b) localStorage.setItem("bestSprint40", String(ms));
@@ -2756,89 +3820,101 @@ at init and on every language switch. -->
     function startSprint(nLines) {
       const n = Math.max(1, Math.floor(nLines) || 40);
       start();
-      sprintMode = true;
-      sprintGoal = n;
-      sprintDone = false;
-      sprintFinalMs = 0;
-      sprintT0 = performance.now();
+      S.sprintMode = true;
+      S.sprintGoal = n;
+      S.sprintDone = false;
+      S.sprintFinalMs = 0;
+      S.sprintStartTick = S.simTick;
+      S.rules = resolveRules("sprint");
     }
     function finishSprint() {
-      sprintDone = true;
-      sprintFinalMs = performance.now() - sprintT0;
-      bestSprintSave(sprintFinalMs);
-      running = false;
-      itemTarget = null;
-      itemCursor = null;
+      logFinalEntry();
+      S.sprintDone = true;
+      S.sprintFinalMs = (S.simTick - S.sprintStartTick) * SIM_DT;
+      bestSprintSave(S.sprintFinalMs);
+      S.running = false;
+      teardownRun();
+      emit3("sprintDone");
+      drainEvents();
+    }
+    function resetRunVars() {
+      S.world = createWorld();
+      S.cells = new Int32Array(ROWS * COLS);
+      S.bag = [];
+      S.queue = [];
+      for (let i = 0; i < 3; i++) S.queue.push(takeFromBag2());
+      S.score = 0;
+      S.lines = 0;
+      S.level = 1;
+      S.dropInterval = knob("dropStart");
+      S.dropTimer = 0;
+      S.walletPaidThisRun = 0;
+      S.walletEarnCarry = 0;
+      S.holdType = null;
+      S.canHold = true;
+      S.anim = null;
+      S.pendingLock = null;
+      S.events = [];
+      S.gameOver = false;
+      S.paused = false;
+      S.comboStreak = 0;
+      S.b2bStreak = 0;
+      S.tspinCount = 0;
+      S.pcCount = 0;
+      S.rotFlag = false;
+      S.sprintMode = false;
+      S.sprintDone = false;
+      S.sprintFinalMs = 0;
+      S.finished = false;
+      S.simTick = 0;
+      S.lastLogTick = 0;
+      S.dailyMode = false;
+      S.itemTarget = null;
+      S.itemCursor = null;
+      tween = null;
+      S.manualRot = false;
+    }
+    function teardownRun() {
+      S.itemTarget = null;
+      S.itemCursor = null;
       hideItemSheet();
-      stockB = 0;
-      stockC = 0;
-      syncWalletEarn();
+      S.stockB = 0;
+      S.stockC = 0;
+      syncWalletEarn2();
       walletFlushSave();
-      const best = bestSprintLoad();
-      ovTitle.textContent = t("ov.sprintComplete");
-      if (ovInfo) {
-        ovInfo.textContent = (sprintFinalMs / 1e3).toFixed(2) + "s" + (best != null ? "   " + t("ov.bestUpper") + " " + (best / 1e3).toFixed(2) + "s" : "");
-        ovInfo.classList.remove("hidden");
-      }
-      ovBtn.textContent = t("ov.sprintAgain");
-      overlay.classList.remove("hidden");
     }
     function start() {
-      runStartRng = rngState;
-      grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
-      bag = [];
-      queue = [];
-      for (let i = 0; i < 3; i++) queue.push(takeFromBag());
-      score = 0;
-      lines = 0;
-      level = 1;
-      dropInterval = knob("dropStart");
-      dropTimer = 0;
-      walletPaidThisRun = 0;
-      walletEarnCarry = 0;
-      holdType = null;
-      canHold = true;
-      anim = null;
-      pendingLock = null;
+      S.runStartRng = S.rngState;
+      resetRunVars();
       syncHoldBox();
-      gameOver = false;
-      paused = false;
-      comboStreak = 0;
-      b2bStreak = 0;
-      tspinCount = 0;
-      pcCount = 0;
-      rotFlag = false;
-      sprintMode = false;
-      sprintDone = false;
-      sprintFinalMs = 0;
-      dailyMode = false;
-      stockB = loadoutB;
-      stockC = loadoutC;
-      loadoutB = 0;
-      loadoutC = 0;
-      itemTarget = null;
-      itemCursor = null;
+      S.stockB = S.loadoutB;
+      S.stockC = S.loadoutC;
+      S.loadoutB = 0;
+      S.loadoutC = 0;
       updateItemUI();
-      logSeed = seed;
-      actLog = [];
-      runStartAuto = autoMode;
-      runStartSlide = slideMode;
-      runStartHold = holdEnabled;
-      preLog = pendingBuys;
-      pendingBuys = [];
+      S.logSeed = S.seed;
+      S.actLog = [];
+      S.runStartAuto = S.autoMode;
+      S.runStartSlide = S.slideMode;
+      S.runStartHold = holdEnabled;
+      S.runStartWallet = S.walletPts;
+      S.rules = resolveRules("classic");
+      S.preLog = S.pendingBuys;
+      S.pendingBuys = [];
       fxReset();
       if (FX) {
         fx.bootAt = performance.now();
-        fx.hueFrom = fx.hueTo = fx.curHue = level * 137 % 360;
+        fx.hueFrom = fx.hueTo = fx.curHue = S.level * 137 % 360;
         fx.dangerLastT = performance.now();
         fx.dbg.boot++;
       }
-      spawn();
-      updateHud();
+      spawn3();
+      onScoreChanged();
       overlay.classList.add("hidden");
       if (ovInfo) ovInfo.classList.add("hidden");
-      running = true;
-      lastTime = performance.now();
+      S.running = true;
+      S.lastTime = performance.now();
+      S.acc = 0;
       if (!raf) raf = requestAnimationFrame(loop);
     }
     let overFxRaf = 0;
@@ -2849,64 +3925,42 @@ at init and on every language switch. -->
       if (performance.now() - fx.overAt < 450) overFxRaf = requestAnimationFrame(fxOverPump);
     }
     function endGame() {
-      gameOver = true;
-      running = false;
-      itemTarget = null;
-      itemCursor = null;
-      hideItemSheet();
-      stockB = 0;
-      stockC = 0;
-      syncWalletEarn();
-      walletFlushSave();
-      fireHaptic("gameOver");
-      if (FX) {
-        fx.overAt = performance.now();
-        fx.dbg.collapse++;
-        if (!overFxRaf) overFxRaf = requestAnimationFrame(fxOverPump);
-      }
-      ovTitle.textContent = t("ov.gameOver");
-      ovBtn.textContent = t("ov.playAgain");
-      if (dailyMode) {
-        dailyBestSave(score);
-        const streakRes = countDailyRun(dailyDate);
-        const best = dailyBestLoad();
-        ovTitle.textContent = t("ov.dailyComplete");
-        if (ovInfo) {
-          ovInfo.textContent = t("ov.dailyShare", { date: dailyDate, score }) + (best != null ? " \xB7 " + t("ov.bestLower", { n: best }) : "") + (streakRes.freezeUsed ? " \xB7 " + t("ov.freezeUsed") : "") + (streakRes.counted ? " \xB7 \u{1F525} " + streakRes.count : "") + (streakRes.milestone ? " \xB7 " + t("ov.streakBonus", { n: Math.max(0, Math.floor(Number(knob("streakBonus7"))) || 0) }) : "");
-          ovInfo.classList.remove("hidden");
-        }
-      } else if (ovInfo) ovInfo.classList.add("hidden");
-      overlay.classList.remove("hidden");
+      logFinalEntry();
+      S.gameOver = true;
+      S.running = false;
+      teardownRun();
+      emit3("gameOver");
+      drainEvents();
     }
     function togglePause() {
-      if (!running || gameOver) return;
-      paused = !paused;
-      if (paused) {
+      if (!S.running || S.gameOver) return;
+      S.paused = !S.paused;
+      if (S.paused) {
         ovTitle.textContent = t("ov.paused");
         ovBtn.textContent = t("ov.resume");
         overlay.classList.remove("hidden");
       } else overlay.classList.add("hidden");
     }
     function syncAssistUI() {
-      assistBtn.classList.toggle("on", autoMode || slideMode);
-      document.body.classList.toggle("auto", autoMode);
+      assistBtn.classList.toggle("on", assistActive() || slideActive());
+      document.body.classList.toggle("auto", S.autoMode);
     }
     function toggleAuto() {
-      autoMode = !autoMode;
+      S.autoMode = !S.autoMode;
       logAct("A");
       syncAssistUI();
       bestDirty = true;
     }
     function toggleSlide() {
-      slideMode = !slideMode;
+      S.slideMode = !S.slideMode;
       logAct("V");
       syncAssistUI();
       bestDirty = true;
     }
     function toggleAssist() {
-      const on = !(autoMode || slideMode);
-      autoMode = on;
-      slideMode = on;
+      const on = !(assistActive() || slideActive());
+      S.autoMode = on;
+      S.slideMode = on;
       logAct("A");
       logAct("V");
       syncAssistUI();
@@ -2914,77 +3968,63 @@ at init and on every language switch. -->
     }
     function doHold() {
       if (!holdEnabled) return;
-      if (!canHold || !running || paused || gameOver || pendingLock) {
-        ringHoldDeny();
-        return;
-      }
-      logAct("C");
-      canHold = false;
-      const t2 = cur.type;
-      manualRot = false;
-      rotFlag = false;
-      if (holdType) {
-        const h = holdType;
-        holdType = t2;
-        cur = makePiece(h);
-        syncHoldBox();
-        if (collide(cur)) {
-          endGame();
-          return;
-        }
-        bestDirty = true;
-      } else {
-        holdType = t2;
-        syncHoldBox();
-        spawn();
-        canHold = false;
-      }
+      const out = holdSim(S, logAct, {
+        makePiece,
+        collide,
+        syncHoldBox,
+        spawn: spawn3,
+        endGame
+      });
+      if (out === "swapped") bestDirty = true;
+      drainEvents();
     }
     function softDrop() {
-      if (!cur || pendingLock) return;
+      if (!canAct()) return;
+      if (!S.cur || S.pendingLock) return;
       logAct("S");
-      if (!collide(cur, 0, 1)) {
-        cur.y++;
-        dropTimer = 0;
-        rotFlag = false;
-        if (!autoMode) {
-          score += SCORE.softDropPoint;
-          updateHud();
+      if (!collide(S.cur, 0, 1)) {
+        S.cur.y++;
+        S.dropTimer = 0;
+        S.rotFlag = false;
+        if (scoringDepth()) {
+          S.score += SCORE.softDropPoint;
+          onScoreChanged();
         }
-      } else lock();
+      } else lock2();
     }
     function hardDrop() {
-      if (!cur || anim) return;
+      if (!canAct()) return;
+      if (!S.cur || S.anim) return;
       logAct("H");
       if (FX) fx.waveOn = true;
-      if (!autoMode) {
-        let dist = 0;
-        while (!collide(cur, 0, dist + 1)) dist++;
+      if (scoringDepth()) {
+        const dist = dropY(gridView(S), S.cur.m, S.cur.x, S.cur.y) - S.cur.y;
         if (dist > 0) {
-          score += SCORE.hardDropPoint * dist;
-          updateHud();
+          S.score += SCORE.hardDropPoint * dist;
+          onScoreChanged();
         }
       }
-      if (pendingLock) {
+      if (S.pendingLock) {
         fxTrailClear();
-        pendingLock = null;
+        S.pendingLock = null;
         doLock();
         return;
       }
-      lock();
+      lock2();
     }
     function move(dx) {
-      if (!cur || anim || pendingLock) return;
-      if (!collide(cur, dx)) {
-        cur.x += dx;
+      if (!canAct()) return;
+      if (!S.cur || S.anim || S.pendingLock) return;
+      if (!collide(S.cur, dx)) {
+        S.cur.x += dx;
         bestDirty = true;
-        rotFlag = false;
+        S.rotFlag = false;
         logAct(dx < 0 ? "L" : "R");
       }
     }
     ovBtn.addEventListener("click", () => {
-      if (paused && !gameOver) togglePause();
-      else if (sprintMode && sprintDone) startSprint(sprintGoal);
+      if (S.paused && !S.gameOver) togglePause();
+      else if (S.sprintMode && S.sprintDone) startSprint(S.sprintGoal);
       else start();
     });
     if (ovSprintBtn) ovSprintBtn.addEventListener("click", () => startSprint(40));
@@ -3009,7 +4049,7 @@ at init and on every language switch. -->
         toggleSlide();
         return;
       }
-      if (itemTarget && running && !paused && !gameOver) {
+      if (S.itemTarget && S.running && !S.paused && !S.gameOver) {
         switch (e.code) {
           case "ArrowLeft":
             moveItemCursor(-1, 0);
@@ -3034,14 +4074,14 @@ at init and on every language switch. -->
           default:
             break;
         }
-        draw();
+        requestRender();
         return;
       }
-      if (e.code === "KeyC" && !e.repeat && holdEnabled && (!running || paused || gameOver || anim)) {
+      if (e.code === "KeyC" && !e.repeat && holdEnabled && (!S.running || S.paused || S.gameOver || S.anim)) {
         ringHoldDeny();
         return;
       }
-      if (!running || paused || gameOver || anim || e.repeat && ["Space", "ArrowUp", "KeyZ", "KeyX", "KeyC"].includes(e.code)) return;
+      if (!S.running || S.paused || S.gameOver || S.anim || e.repeat && ["Space", "ArrowUp", "KeyZ", "KeyX", "KeyC"].includes(e.code)) return;
       switch (e.code) {
         case "ArrowLeft":
           move(-1);
@@ -3066,29 +4106,31 @@ at init and on every language switch. -->
           doHold();
           break;
       }
-      draw();
+      drainEvents();
+      requestRender();
     });
     document.querySelectorAll(".touch > button").forEach((btn) => {
       const k = btn.dataset.k;
       btn.addEventListener("pointerdown", (e) => {
         e.preventDefault();
-        if (k === "hold" && (!running || paused || gameOver || anim)) {
+        if (k === "hold" && (!S.running || S.paused || S.gameOver || S.anim)) {
           ringHoldDeny();
           return;
         }
-        if (!running || paused || gameOver || anim) return;
+        if (!S.running || S.paused || S.gameOver || S.anim) return;
         if (k === "ArrowLeft") move(-1);
         else if (k === "ArrowRight") move(1);
         else if (k === "softdrop") softDrop();
         else if (k === "rotate") tryRotate(1);
         else if (k === "drop") hardDrop();
         else if (k === "hold") doHold();
-        draw();
+        drainEvents();
+        requestRender();
       });
     });
     const gs = { id: null, lastX: 0, lastY: 0, anchorX: 0, anchorY: 0, t0: 0, travel: 0 };
     function gsGuard() {
-      return !running || paused || gameOver || anim || !!itemTarget;
+      return !S.running || S.paused || S.gameOver || S.anim || !!S.itemTarget;
     }
     function gsCell() {
       const r = boardCv.getBoundingClientRect && boardCv.getBoundingClientRect();
@@ -3120,10 +4162,10 @@ at init and on every language switch. -->
       gs.lastY = gs.anchorY = t2.clientY;
       gs.t0 = performance.now();
       gs.travel = 0;
-      if (itemTarget && running && !paused && !gameOver) {
+      if (S.itemTarget && S.running && !S.paused && !S.gameOver) {
         const pc = gsPointCell(t2);
         setItemCursor(pc.x, pc.y);
-        draw();
+        requestRender();
       }
     });
     boardCv.addEventListener("touchmove", (e) => {
@@ -3133,8 +4175,8 @@ at init and on every language switch. -->
       gs.travel += Math.abs(t2.clientX - gs.lastX) + Math.abs(t2.clientY - gs.lastY);
       gs.lastX = t2.clientX;
       gs.lastY = t2.clientY;
-      if (itemTarget) {
-        if (running && !paused && !gameOver) {
+      if (S.itemTarget) {
+        if (S.running && !S.paused && !S.gameOver) {
           const tcell = gsCell();
           const tstepsX = Math.trunc((t2.clientX - gs.anchorX) / tcell);
           if (tstepsX !== 0) {
@@ -3146,7 +4188,7 @@ at init and on every language switch. -->
             gs.anchorY += tstepsY * tcell;
             moveItemCursor(0, tstepsY);
           }
-          draw();
+          requestRender();
         }
         return;
       }
@@ -3166,49 +4208,44 @@ at init and on every language switch. -->
         gs.anchorY += stepsY * cell2;
         for (let i = 0; i < stepsY; i++) softDrop();
       }
-      draw();
+      drainEvents();
+      requestRender();
     });
     boardCv.addEventListener("touchend", (e) => {
       const t2 = gsFind(e.changedTouches || []);
       if (!t2) return;
       gs.id = null;
-      if (itemTarget) {
-        if (!running || paused || gameOver) return;
+      if (S.itemTarget) {
+        if (!S.running || S.paused || S.gameOver) return;
         if (gs.travel < 10 && performance.now() - gs.t0 < 400) {
           const tc = gsPointCell(t2);
           setItemCursor(tc.x, tc.y);
           confirmItemTarget();
-          draw();
+          requestRender();
         } else {
-          draw();
+          requestRender();
         }
         return;
       }
       if (gsGuard()) return;
       if (gs.travel < 10 && performance.now() - gs.t0 < 400) {
         tryRotate(1);
-        draw();
+        drainEvents();
+        requestRender();
       }
     });
     boardCv.addEventListener("touchcancel", () => {
       gs.id = null;
     });
-    function runScore() {
-      return running ? score : 0;
-    }
-    function itemPrice(kind) {
-      const base = kind === "bomb" ? knob("itemBombCost") : knob("itemCutterCost");
-      const step = Math.max(1, Math.trunc(knob("priceScoreStep")) || 1);
-      const steps = Math.floor(Math.max(0, runScore()) / step);
-      const raw = base * (1 + steps * knob("priceStepMult"));
-      return Math.max(10, Math.round(raw / 10) * 10);
+    function itemPrice2(kind) {
+      return itemPrice(S, kind);
     }
     const ITEM_COST = Object.freeze({
       get bomb() {
-        return itemPrice("bomb");
+        return itemPrice2("bomb");
       },
       get cutter() {
-        return itemPrice("cutter");
+        return itemPrice2("cutter");
       }
     });
     const ITEM_CAP = Object.freeze({
@@ -3220,11 +4257,13 @@ at init and on every language switch. -->
       }
     });
     const WALLET_KEY = "zellPoints";
-    let walletPts = 0;
-    let loadoutB = 0, loadoutC = 0;
-    let stockB = 0, stockC = 0;
-    let itemTarget = null;
-    let itemCursor = null;
+    S.walletPts = 0;
+    S.loadoutB = 0;
+    S.loadoutC = 0;
+    S.stockB = 0;
+    S.stockC = 0;
+    S.itemTarget = null;
+    S.itemCursor = null;
     let walletPersistOk = true;
     function walletLoad() {
       try {
@@ -3237,38 +4276,43 @@ at init and on every language switch. -->
       }
     }
     function walletSave() {
+      if (S.replaying) return;
       try {
-        localStorage.setItem(WALLET_KEY, String(walletPts));
+        localStorage.setItem(WALLET_KEY, String(S.walletPts));
         walletPersistOk = true;
       } catch (e) {
         walletPersistOk = false;
       }
     }
-    let walletPaidThisRun = 0;
-    let walletEarnCarry = 0;
-    function walletEarnAdd(n) {
-      walletPts += n;
+    function walletSpend(amount, reason) {
+      if (S.walletPts < amount) return false;
+      S.walletPts -= amount;
+      walletSave();
       updateItemUI();
-      if (n > 0 && walletChipEl) badgeBump(walletChipEl);
+      return true;
+    }
+    function walletCredit(amount, reason) {
+      S.walletPts += amount;
+      updateItemUI();
+    }
+    S.walletPaidThisRun = 0;
+    S.walletEarnCarry = 0;
+    function walletEarnAdd2(n) {
+      walletEarnAdd(S, n, {
+        credit: (amt) => walletCredit(amt, "earn"),
+        bumpChip: () => {
+          if (walletChipEl) badgeBump(walletChipEl);
+        }
+      });
     }
     function walletEarn(sc) {
       const n = Math.floor(Number(sc));
       if (!isFinite(n) || n <= 0) return;
-      walletEarnAdd(n);
+      walletEarnAdd2(n);
       walletFlushSave();
     }
-    function syncWalletEarn() {
-      const delta = score - walletPaidThisRun;
-      if (delta <= 0) return;
-      walletPaidThisRun = score;
-      const m = Number(knob("earnMult"));
-      const raw = delta * (isFinite(m) && m >= 0 ? m : 1) + walletEarnCarry;
-      const pay = Math.floor(raw);
-      walletEarnCarry = raw - pay;
-      if (pay > 0) {
-        walletEarnAdd(pay);
-        walletSaveThrottled();
-      }
+    function syncWalletEarn2() {
+      syncWalletEarn(S, { credit: walletEarnAdd2, saveThrottled: walletSaveThrottled });
     }
     const WALLET_SAVE_CADENCE_MS = 2e3;
     let walletSaveDirty = false;
@@ -3278,6 +4322,7 @@ at init and on every language switch. -->
       if (performance.now() - walletSaveAt >= WALLET_SAVE_CADENCE_MS) walletFlushSave();
     }
     function walletFlushSave() {
+      if (S.replaying) return;
       walletSaveDirty = false;
       walletSaveAt = performance.now();
       walletSave();
@@ -3292,59 +4337,10 @@ at init and on every language switch. -->
       });
     }
     function buy(kind, n) {
-      if (kind !== "bomb" && kind !== "cutter") return false;
-      const want = Math.max(0, Math.floor(Number(n)) || 0);
-      if (!want) return false;
-      const have = kind === "bomb" ? loadoutB : loadoutC;
-      const can = Math.min(want, ITEM_CAP[kind] - have);
-      if (can <= 0) return false;
-      const cost = can * ITEM_COST[kind];
-      if (walletPts < cost) return false;
-      walletPts -= cost;
-      walletSave();
-      if (kind === "bomb") loadoutB += can;
-      else loadoutC += can;
-      updateItemUI();
-      logBuy("b:" + kind + ":" + can);
-      return true;
+      return buySim(S, kind, n, { walletSpend, ui: updateItemUI, logBuy });
     }
-    function bottomCavityRow() {
-      for (let y = ROWS - 1; y >= 2; y--) {
-        const row = grid[y];
-        let x = 0;
-        while (x < COLS) {
-          if (row[x]) {
-            x++;
-            continue;
-          }
-          let b = x;
-          while (b < COLS && !row[b]) b++;
-          if (x > 0 && b < COLS) return y;
-          x = b;
-        }
-      }
-      return -1;
-    }
-    function bottomHoleyRow() {
-      for (let y = ROWS - 1; y >= 2; y--)
-        if (grid[y].some((v) => v) && grid[y].some((v) => !v)) return y;
-      return -1;
-    }
-    function itemTargetRow() {
-      const cav = bottomCavityRow();
-      if (cav >= 0) return cav;
-      const holey = bottomHoleyRow();
-      if (holey >= 0) return holey;
-      for (let y = ROWS - 1; y >= 0; y--) if (grid[y].some((v) => v)) return y;
-      return -1;
-    }
-    function itemDefaultCursor(kind) {
-      const y = itemTargetRow();
-      if (y < 0) return { x: 4, y: ROWS - 1 };
-      if (kind === "cutter") return { x: 0, y };
-      const x = grid[y].findIndex((v) => !v);
-      if (x >= 0) return { x, y };
-      return { x: 4, y: ROWS - 1 };
+    function itemDefaultCursor2(kind) {
+      return itemDefaultCursor(S, kind);
     }
     function flashDeny(el) {
       if (el && el.classList) {
@@ -3366,7 +4362,7 @@ at init and on every language switch. -->
       flashDeny(el);
       if (FX) {
         fxShake(0.6, 90);
-        const dc = itemDefaultCursor(kind);
+        const dc = itemDefaultCursor2(kind);
         fx.refuseFx.t0 = performance.now();
         fx.refuseFx.kind = kind;
         fx.refuseFx.x = dc.x;
@@ -3375,69 +4371,21 @@ at init and on every language switch. -->
       }
     }
     function useItem(kind) {
-      if (itemTarget) return false;
-      if (!running || paused || gameOver || anim || pendingLock) return false;
-      const have = kind === "bomb" ? stockB : kind === "cutter" ? stockC : 0;
-      if (have <= 0) return false;
-      if (itemTargetRow() < 0) {
-        denyFlash(kind);
-        return false;
-      }
-      if (kind === "bomb") stockB--;
-      else stockC--;
-      itemTarget = kind;
-      itemCursor = itemDefaultCursor(kind);
-      logAct("U:" + kind);
-      if (FX) {
-        fx.armAt = performance.now();
-        fx.dbg.arm++;
-      }
-      updateItemUI();
-      return true;
-    }
-    function itemCursorClamp(x, y, kind) {
-      const kx = COLS - 1;
-      return {
-        x: Math.min(Math.max(0, Math.trunc(x) || 0), kx),
-        y: Math.min(Math.max(0, Math.trunc(y) || 0), ROWS - 1)
-      };
+      const r = useItemSim(S, kind, logAct, { ui: updateItemUI });
+      drainEvents();
+      return r;
     }
     function setItemCursor(x, y) {
-      if (!itemTarget) return false;
-      itemCursor = itemCursorClamp(x, y, itemTarget);
-      logAct("c:" + itemCursor.x + "," + itemCursor.y);
-      return true;
+      return setItemCursorSim(S, x, y, logAct);
     }
     function moveItemCursor(dx, dy) {
-      if (!itemTarget) return false;
-      itemCursor = itemCursorClamp(itemCursor.x + dx, itemCursor.y + dy, itemTarget);
-      logAct("c:" + itemCursor.x + "," + itemCursor.y);
-      return true;
+      return moveItemCursorSim(S, dx, dy, logAct);
     }
     function cancelItemTarget() {
-      if (!itemTarget) return false;
-      if (itemTarget === "bomb") stockB++;
-      else stockC++;
-      itemTarget = null;
-      itemCursor = null;
-      updateItemUI();
-      logAct("X");
-      return true;
+      return cancelItemTargetSim(S, logAct, { ui: updateItemUI });
     }
-    function itemPreviewCells() {
-      if (!itemTarget || !itemCursor) return [];
-      const out = [];
-      const { x, y } = itemCursor;
-      if (itemTarget === "bomb") {
-        for (let dy = -1; dy <= 1; dy++)
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = x + dx, ny = y + dy;
-            if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS) out.push({ x: nx, y: ny });
-          }
-      } else {
-        for (let nx = 0; nx < COLS; nx++) out.push({ x: nx, y });
-      }
-      return out;
+    function itemPreviewCells2() {
+      return itemPreviewCells(S);
     }
     function fxItemBurst(removed, kind, epx, epy) {
       if (!FX) return;
@@ -3484,90 +4432,11 @@ at init and on every language switch. -->
         fx.dbg.debris++;
       }
     }
-    function applyItemEffect(kind) {
-      const cells = itemPreviewCells();
-      const removed = [];
-      const cols = /* @__PURE__ */ new Set();
-      for (const c of cells) {
-        const v = grid[c.y][c.x];
-        if (v) {
-          removed.push({ x: c.x, y: c.y, c: v });
-          grid[c.y][c.x] = null;
-        }
-        cols.add(c.x);
-      }
-      let x0 = COLS, y0 = ROWS, x1 = -1, y1 = -1;
-      for (const c of cells) {
-        if (c.x < x0) x0 = c.x;
-        if (c.x > x1) x1 = c.x;
-        if (c.y < y0) y0 = c.y;
-        if (c.y > y1) y1 = c.y;
-      }
-      const bomb = kind === "bomb" && x1 >= x0;
-      const cut = kind === "cutter" && y1 >= y0;
-      fxItemBurst(removed, kind, bomb ? (x0 + x1) / 2 : 0, bomb ? (y0 + y1) / 2 : 0);
-      if (FX) {
-        const t0 = performance.now();
-        if (bomb) {
-          fx.bombFx.t0 = t0;
-          fx.bombFx.x0 = x0;
-          fx.bombFx.y0 = y0;
-          fx.bombFx.x1 = x1;
-          fx.bombFx.y1 = y1;
-          fx.dbg.bombFlash++;
-          fx.bombWave.t0 = t0;
-          fx.bombWave.x = (x0 + x1 + 1) / 2 * CELL;
-          fx.bombWave.y = (y0 + y1 + 1) / 2 * CELL;
-          fx.dbg.bombWave++;
-        } else if (cut) {
-          fx.cutFx.t0 = t0;
-          fx.cutFx.y = y0;
-          fx.dbg.slice++;
-        }
-        if (bomb) fxShake(2 + 0.25 * removed.length, 160);
-        else if (cut) fxShake(1.2 + 0.18 * removed.length, 130);
-        if (bomb || cut) fx.dbg.massShake++;
-      }
-      let tWob = 0, anyWob = false;
-      if (FX && cut) {
-        tWob = performance.now();
-        anyWob = false;
-      }
-      for (const cx of cols) {
-        let fell = 0;
-        if (FX && cut) {
-          for (let y = 0; y < y0; y++) if (grid[y][cx]) fell++;
-        }
-        let write = ROWS - 1;
-        for (let y = ROWS - 1; y >= 0; y--) {
-          const v = grid[y][cx];
-          if (v) {
-            grid[y][cx] = null;
-            grid[write][cx] = v;
-            write--;
-          }
-        }
-        if (fell > 0) {
-          fx.wobAmp[cx] = Math.min(2.5, 0.3 * fell) * FX;
-          fx.wobT0[cx] = tWob;
-          anyWob = true;
-        }
-      }
-      if (anyWob) fx.dbg.settleWobble++;
-      bestDirty = true;
-      if (cur && collide(cur)) {
-        let guard = 0;
-        while (collide(cur) && guard++ < ROWS * 2) cur.y--;
-      }
-    }
     function confirmItemTarget() {
-      if (!itemTarget) return false;
-      applyItemEffect(itemTarget);
-      itemTarget = null;
-      itemCursor = null;
-      updateItemUI();
-      logAct("F");
-      return true;
+      const r = confirmItemTargetSim(S, logAct, { ui: updateItemUI });
+      if (r) bestDirty = true;
+      drainEvents();
+      return r;
     }
     const itemSheetEl = document.getElementById("itemSheet");
     const sheetWalletEl = document.getElementById("sheetWallet");
@@ -3584,25 +4453,25 @@ at init and on every language switch. -->
     const railBombPriceEl = document.getElementById("railBombPrice");
     const railCutterPriceEl = document.getElementById("railCutterPrice");
     function updateRailPrices() {
-      if (railBombPriceEl) railBombPriceEl.textContent = fmtPts(itemPrice("bomb"));
-      if (railCutterPriceEl) railCutterPriceEl.textContent = fmtPts(itemPrice("cutter"));
+      if (railBombPriceEl) railBombPriceEl.textContent = fmtPts(itemPrice2("bomb"));
+      if (railCutterPriceEl) railCutterPriceEl.textContent = fmtPts(itemPrice2("cutter"));
     }
     const badgeSnap = { bomb: 0, cutter: 0 };
     function updateItemUI() {
-      if (sheetWalletEl) sheetWalletEl.textContent = t("ov.wallet") + " " + walletPts;
-      if (sheetBombLblEl) sheetBombLblEl.textContent = t("ov.bomb") + " " + stockB + " \xB7 " + fmtPts(ITEM_COST.bomb);
-      if (sheetCutterLblEl) sheetCutterLblEl.textContent = t("ov.cutter") + " " + stockC + " \xB7 " + fmtPts(ITEM_COST.cutter);
-      if (loWalletEl) loWalletEl.textContent = t("ov.wallet") + " " + fmtPts(walletPts);
-      if (loBombLblEl) loBombLblEl.textContent = t("ov.bomb") + " " + loadoutB + "/" + ITEM_CAP.bomb + " \xB7 " + fmtPts(ITEM_COST.bomb);
-      if (loCutterLblEl) loCutterLblEl.textContent = t("ov.cutter") + " " + loadoutC + "/" + ITEM_CAP.cutter + " \xB7 " + fmtPts(ITEM_COST.cutter);
-      if (walletChipEl) walletChipEl.textContent = "\u25C6 " + fmtPts(walletPts);
-      if (railBombCountEl) railBombCountEl.textContent = String(stockB);
-      if (railCutterCountEl) railCutterCountEl.textContent = String(stockC);
+      if (sheetWalletEl) sheetWalletEl.textContent = t("ov.wallet") + " " + S.walletPts;
+      if (sheetBombLblEl) sheetBombLblEl.textContent = t("ov.bomb") + " " + S.stockB + " \xB7 " + fmtPts(ITEM_COST.bomb);
+      if (sheetCutterLblEl) sheetCutterLblEl.textContent = t("ov.cutter") + " " + S.stockC + " \xB7 " + fmtPts(ITEM_COST.cutter);
+      if (loWalletEl) loWalletEl.textContent = t("ov.wallet") + " " + fmtPts(S.walletPts);
+      if (loBombLblEl) loBombLblEl.textContent = t("ov.bomb") + " " + S.loadoutB + "/" + ITEM_CAP.bomb + " \xB7 " + fmtPts(ITEM_COST.bomb);
+      if (loCutterLblEl) loCutterLblEl.textContent = t("ov.cutter") + " " + S.loadoutC + "/" + ITEM_CAP.cutter + " \xB7 " + fmtPts(ITEM_COST.cutter);
+      if (walletChipEl) walletChipEl.textContent = "\u25C6 " + fmtPts(S.walletPts);
+      if (railBombCountEl) railBombCountEl.textContent = String(S.stockB);
+      if (railCutterCountEl) railCutterCountEl.textContent = String(S.stockC);
       updateRailPrices();
-      if (running && itemTarget === "bomb" && stockB < badgeSnap.bomb && railBombCountEl) badgeBump(railBombCountEl);
-      if (running && itemTarget === "cutter" && stockC < badgeSnap.cutter && railCutterCountEl) badgeBump(railCutterCountEl);
-      badgeSnap.bomb = stockB;
-      badgeSnap.cutter = stockC;
+      if (S.running && S.itemTarget === "bomb" && S.stockB < badgeSnap.bomb && railBombCountEl) badgeBump(railBombCountEl);
+      if (S.running && S.itemTarget === "cutter" && S.stockC < badgeSnap.cutter && railCutterCountEl) badgeBump(railCutterCountEl);
+      badgeSnap.bomb = S.stockB;
+      badgeSnap.cutter = S.stockC;
       if (walletWarnOvEl) walletWarnOvEl.classList.toggle("hidden", walletPersistOk);
       if (walletWarnSheetEl) walletWarnSheetEl.classList.toggle("hidden", walletPersistOk);
       updateStreakUI();
@@ -3616,7 +4485,7 @@ at init and on every language switch. -->
       if (itemSheetEl) itemSheetEl.classList.add("hidden");
     }
     function useFromSheet(kind) {
-      if (itemTarget === kind) {
+      if (S.itemTarget === kind) {
         cancelItemTarget();
         hideItemSheet();
         draw();
@@ -3648,49 +4517,19 @@ at init and on every language switch. -->
     const railBombEl = document.getElementById("railBomb");
     const railCutterEl = document.getElementById("railCutter");
     function railTap(kind) {
-      if (itemTarget === kind) {
-        cancelItemTarget();
-        draw();
-        return;
-      }
-      const have = kind === "bomb" ? stockB : stockC;
-      if (have > 0) {
-        if (useItem(kind)) {
-          hideItemSheet();
-          draw();
-        } else {
-          denyFlash(kind);
-          draw();
-        }
-        return;
-      }
-      const cap = kind === "bomb" ? ITEM_CAP.bomb : ITEM_CAP.cutter;
-      if (have >= cap) {
-        denyFlash(kind);
-        return;
-      }
-      const price = itemPrice(kind);
-      if (walletPts < price) {
-        denyFlash(kind);
-        return;
-      }
-      walletPts -= price;
-      walletSave();
-      if (kind === "bomb") stockB = 1;
-      else stockC = 1;
-      updateItemUI();
-      logAct("q:" + kind);
-      if (useItem(kind)) {
+      const out = railTapSim(S, kind, logAct, {
+        itemPrice: itemPrice2,
+        itemCap: ITEM_CAP,
+        walletSpend,
+        walletCredit,
+        walletSave,
+        ui: updateItemUI
+      });
+      drainEvents();
+      if (out === "used" || out === "used-quick") {
         hideItemSheet();
         draw();
-        return;
-      }
-      if (kind === "bomb") stockB = 0;
-      else stockC = 0;
-      walletPts += price;
-      walletSave();
-      updateItemUI();
-      denyFlash(kind);
+      } else if (out === "cancel" || out === "denied-use") draw();
     }
     if (railBombEl) railBombEl.addEventListener("click", () => railTap("bomb"));
     if (railCutterEl) railCutterEl.addEventListener("click", () => railTap("cutter"));
@@ -3698,12 +4537,13 @@ at init and on every language switch. -->
     const freezeBuyEl = document.getElementById("ovFreezeBuy");
     const streakWarnOvEl = document.getElementById("streakWarnOv");
     if (freezeBuyEl) freezeBuyEl.addEventListener("click", () => buyFreeze());
-    grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
-    cur = null;
-    bag = [];
-    queue = [];
+    S.world = createWorld();
+    S.cells = new Int32Array(ROWS * COLS);
+    S.cur = null;
+    S.bag = [];
+    S.queue = [];
     detectInitialSeed();
-    walletPts = walletLoad();
+    S.walletPts = walletLoad();
     streakLoad();
     optsLoad();
     updateItemUI();
@@ -3713,294 +4553,163 @@ at init and on every language switch. -->
     applyThemeParams(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.themeParams);
     fit();
     draw();
-    function applyInputCode(code) {
-      switch (code) {
-        case "L":
-          move(-1);
-          break;
-        case "R":
-          move(1);
-          break;
-        case "W":
-          tryRotate(1);
-          break;
-        case "Q":
-          tryRotate(-1);
-          break;
-        case "S":
-          softDrop();
-          break;
-        case "H":
-          hardDrop();
-          break;
-        case "C":
-          doHold();
-          break;
-        case "A":
-          toggleAuto();
-          break;
-        case "V":
-          toggleSlide();
-          break;
-        // BACKEND PHASE 0 item codes (see the input-log comment at logAct): the
-        // replay drives the SAME handlers the live channels call - useItem through
-        // the hook/rail path, the cursor through setItemCursor (move-based channels
-        // log the clamped RESULT, so a set reproduces it byte-for-byte), confirm /
-        // cancel through the settled functions, and the quick-buy by re-tapping the
-        // rail: railTap re-derives the same buy branch at the same score/wallet.
-        case "F":
-          confirmItemTarget();
-          break;
-        case "X":
-          cancelItemTarget();
-          break;
-        default: {
-          const um = /^(U|q):(bomb|cutter)$/.exec(code);
-          if (um) {
-            if (um[1] === "U") useItem(um[2]);
-            else railTap(um[2]);
-            break;
-          }
-          const cm = /^c:(-?\d+),(-?\d+)$/.exec(code);
-          if (cm) {
-            setItemCursor(Number(cm[1]), Number(cm[2]));
-            break;
-          }
-          const bm = /^b:(bomb|cutter):(\d+)$/.exec(code);
-          if (bm) {
-            buy(bm[1], Number(bm[2]));
-            break;
-          }
-          break;
-        }
-      }
+    function mirrorStepCheck() {
+      if (!S.mirrorCheck) return;
+      const err = checkMirror(S);
+      if (err) throw new Error("E02 checkMirror: " + err);
     }
-    function replay(log) {
-      if (!log || typeof log.seed !== "number" || !Array.isArray(log.log)) return null;
-      running = false;
-      autoMode = !!log.auto;
-      slideMode = !!log.slide;
-      syncAssistUI();
-      bestDirty = true;
-      if (typeof log.hold === "boolean") setOpts({ hold: !!log.hold });
-      reseed(log.seed);
-      if (typeof log.rngState === "number") rngState = log.rngState | 0;
-      if (Array.isArray(log.pre)) for (const code of log.pre) applyInputCode(code);
-      if (log.mode === "sprint") startSprint(Number(log.goal) > 0 ? Math.trunc(Number(log.goal)) : 40);
-      else if (log.mode === "daily") {
-        start();
-        dailyMode = true;
-        dailyDate = typeof log.date === "string" && log.date ? log.date : dailyDateString();
-      } else start();
-      let t2 = performance.now();
-      let guard = 0;
-      const settled = () => gameOver || !anim && !pendingLock && cur;
-      const step = () => {
-        if (pendingLock) {
-          fxTrailClear();
-          pendingLock = null;
-          doLock();
-          return;
-        }
-        t2 += 16.667;
-        stepFrame(t2);
-      };
-      for (const code of log.log) {
-        while (!settled() && guard++ < 2e4) step();
-        if (gameOver) break;
-        applyInputCode(code);
-      }
-      while (!settled() && guard++ < 2e4) step();
-      syncWalletEarn();
-      walletFlushSave();
-      lastTime = performance.now();
-      return snapshot();
-    }
-    window.__tetris = {
-      get state() {
-        return {
-          grid,
-          cur,
-          autoMode,
-          slideMode,
-          score,
-          lines,
-          level,
-          anim,
-          pendingLock,
-          running,
-          gameOver,
-          paused,
-          sprintMode,
-          sprintGoal,
-          sprintDone,
-          dailyMode,
-          dailyDate,
-          sprintMs: sprintDone ? sprintFinalMs : sprintMode ? performance.now() - sprintT0 : 0
-        };
-      },
-      start,
-      move,
-      hardDrop,
-      toggleAuto,
-      toggleSlide,
-      toggleAssist,
-      best: () => curBest(),
-      // feature-B test surface: sprint goal + local best, haptic counters, theme mapping
-      startSprint,
-      bestSprint: bestSprintLoad,
-      hapticsDbg: hapticsDbgSnap,
-      themeDbg: themeDbgSnap,
-      applyTheme: () => applyThemeParams(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.themeParams),
-      force: (t2) => {
-        cur = makePiece(t2);
-        manualRot = false;
-        rotFlag = false;
-        tween = null;
-        pendingLock = null;
+    const REPLAY_HOOKS = {
+      syncAssistUi: () => {
+        syncAssistUI();
         bestDirty = true;
       },
-      // test-only: jump the level without clearing 10 lines (drop-points and
-      // level-multiplier scenarios); mirrors the level-up path's dropInterval math
-      setLevel: (n) => {
-        level = Math.max(1, Math.floor(n) || 1);
-        dropInterval = dropCadence(level);
-        updateHud();
+      applyHold: (v) => setOpts({ hold: v }),
+      startRun: (mode, goal) => {
+        if (mode === "sprint") startSprint(goal);
+        else start();
       },
-      // scoring-depth counters for assertions: combo = current combo count
-      // (consecutive clearing locks - 1), b2b = current difficult-clear streak,
-      // tspin/pc = lifetime scored T-spins / Perfect Clears (manual play only)
-      scoreDbg: () => ({ combo: Math.max(0, comboStreak - 1), b2b: b2bStreak, tspin: tspinCount, pc: pcCount }),
-      // async-multiplayer foundation test surface: seeded RNG, input log, replay,
-      // canonical scoring table, daily seed mode (own separated board + best key)
-      seedDbg: () => ({ seed, source: seedSource }),
-      reseed,
-      // re-derive the production default (Date) seed: verifies the default surface
-      // on demand, after other scenarios have used reseed()
-      useDateSeed: () => {
-        seed = deriveDateSeed();
-        seedSource = "date";
-        rngState = seed | 0;
+      step: () => {
+        simStep2(SIM_DT);
+        drainEvents();
+        mirrorStepCheck();
       },
-      // BACKEND PHASE 0: the log header carries the pre-log (between-run loadout
-      // buys) and the run mode, so replay(log) is self-contained: (seed, log, pre,
-      // mode, goal, date) re-simulates the FULL run state. Additive fields - the
-      // seed/log contract of the async foundation is unchanged.
-      // PHYSICS AUDIT FIX (2026-12-06, BUG 2): additive auto/slide header fields
-      // - the assist flags AT RUN START (captured in start()). Old payloads
-      // without them replay as false/false (the fresh-instance base); in-run
-      // A/V records still toggle from there, so the contract is unchanged for
-      // logs that never ran under a carried-over ASSIST stack.
-      // PLAYTEST FIX RUN (2026-12-06, BLOCKERS 1+2): two MORE additive fields in
-      // the same pattern - hold (holdEnabled AT RUN START, applied by replay()
-      // through setOpts before the codes) and rngState (the RNG stream position
-      // captured at the TOP of start(), restored by replay() instead of the bare
-      // reseed - a restarted run is now a valid (seed,log) submission). Old
-      // payloads lacking the fields keep today's behavior byte-for-byte.
+      stepLegacy: () => {
+        simStep2(16.667);
+        drainEvents();
+        mirrorStepCheck();
+      },
+      // T15a: the synthetic frame quantum
+      drain: () => drainEvents(),
+      fxTrailClear,
+      commitGlideLock: () => {
+        doLock();
+        mirrorStepCheck();
+      },
+      move,
+      tryRotate,
+      softDrop,
+      hardDrop,
+      doHold,
+      toggleAuto,
+      toggleSlide,
+      confirmItemTarget,
+      cancelItemTarget,
+      useItem,
+      railTap,
+      setItemCursor,
+      buy
+    };
+    function replay(log) {
+      if (!log || typeof log.seed !== "number" || !Array.isArray(log.log)) return null;
+      if (log.mode === "daily") {
+        if (typeof log.date !== "string" || !log.date || log.seed !== dailySeedFor(log.date))
+          return { error: "daily-seed-mismatch" };
+      }
+      S.replaying = true;
+      try {
+        const profHoldEnabled = holdEnabled;
+        const profLoadoutB = S.loadoutB, profLoadoutC = S.loadoutC;
+        const profPending = S.pendingBuys.slice();
+        const profStreakLastDay = streakLastDay, profStreakCount = streakCount, profStreakFreezes = streakFreezes;
+        const profDailyKey = dailyBestKey(), profDailyBest = dailyBestLoad();
+        const profBestSprint = bestSprintLoad();
+        S.loadoutB = 0;
+        S.loadoutC = 0;
+        S.pendingBuys = [];
+        const unsettled = replayLog(S, log, REPLAY_HOOKS);
+        syncWalletEarn2();
+        walletFlushSave();
+        S.lastTime = performance.now();
+        S.acc = 0;
+        const fp = snapshot();
+        S.loadoutB = profLoadoutB;
+        S.loadoutC = profLoadoutC;
+        S.pendingBuys = profPending;
+        streakLastDay = profStreakLastDay;
+        streakCount = profStreakCount;
+        streakFreezes = profStreakFreezes;
+        if (profDailyBest != null && dailyBestLoad(profDailyKey.slice("bestDaily".length)) !== profDailyBest) {
+          try {
+            localStorage.setItem(profDailyKey, String(profDailyBest));
+          } catch (e) {
+          }
+        }
+        if (profBestSprint != null && bestSprintLoad() !== profBestSprint) {
+          try {
+            localStorage.setItem("bestSprint40", String(profBestSprint));
+          } catch (e) {
+          }
+        }
+        if (holdEnabled !== profHoldEnabled) {
+          holdEnabled = profHoldEnabled;
+          optsSave();
+          applyOptsUI();
+        }
+        updateItemUI();
+        updateStreakUI();
+        return unsettled ? Object.assign(fp, { unsettled: true }) : fp;
+      } finally {
+        S.replaying = false;
+      }
+    }
+    function liveSetCell(S2, x, y, value) {
+      const idx = y * COLS + x;
+      if (value === null || value === void 0) destroyCell(S2, idx, "gridWrite");
+      else placeCell(S2, idx, value);
+    }
+    function gridRowView(S2, y) {
+      return new Proxy(new Array(COLS).fill(null), {
+        get(t2, prop) {
+          if (typeof prop === "string" && /^\d+$/.test(prop)) {
+            const x = +prop;
+            if (x >= COLS) return void 0;
+            const id = S2.cells[y * COLS + x];
+            return id ? get(S2.world, id, "Block").kind : null;
+          }
+          return Reflect.get(t2, prop);
+        },
+        set(t2, prop, value) {
+          if (typeof prop === "string" && /^\d+$/.test(prop)) {
+            const x = +prop;
+            if (x < COLS) {
+              liveSetCell(S2, x, y, value);
+              t2[x] = value;
+              return true;
+            }
+          }
+          t2[prop] = value;
+          return true;
+        },
+        has(t2, prop) {
+          if (typeof prop === "string" && /^\d+$/.test(prop)) return +prop < COLS;
+          return Reflect.has(t2, prop);
+        }
+      });
+    }
+    function gridViewLive(S2) {
+      const outer = new Array(ROWS);
+      for (let y = 0; y < ROWS; y++) outer[y] = gridRowView(S2, y);
+      return outer;
+    }
+    window.__tetris = {
       inputLog: () => ({
-        seed: logSeed,
-        log: actLog.slice(),
-        pre: preLog.slice(),
-        mode: sprintMode ? "sprint" : dailyMode ? "daily" : "classic",
-        goal: sprintMode ? sprintGoal : 0,
-        date: dailyMode ? dailyDate : "",
-        auto: runStartAuto,
-        slide: runStartSlide,
-        hold: runStartHold,
-        rngState: runStartRng
+        v: 2,
+        seed: S.logSeed,
+        log: S.actLog.slice(),
+        pre: S.preLog.slice(),
+        mode: S.sprintMode ? "sprint" : S.dailyMode ? "daily" : "classic",
+        goal: S.sprintMode ? S.sprintGoal : 0,
+        date: S.dailyMode ? S.dailyDate : "",
+        auto: S.runStartAuto,
+        slide: S.runStartSlide,
+        hold: S.runStartHold,
+        rngState: S.runStartRng,
+        wallet0: S.runStartWallet,
+        rulesId: S.rules.id,
+        rulesVersion: S.rules.version
       }),
       replay,
-      snapshot,
-      // OWNER LAYOUT WAVE test surface: the persisted options (Hold mode + bonus
-      // rail side), setOpt() as the SAME apply path the settings toggles use
-      // (mid-run hold-OFF clears the slot), and usedHold() - the run's
-      // item-assistance flag derived from the log's "C" hold records (the phase-0
-      // family's hold code; "H" is hard drop). B2 separates pure vs item-assisted
-      // boards by it.
-      opts: () => ({ hold: holdEnabled, side: railSide }),
-      setOpt: setOpts,
-      usedHold: () => actLog.indexOf("C") !== -1,
-      queueDbg: () => ({ queue: queue.slice(), bag: bag.slice() }),
-      // NEXT audit test surface (owner: «следующая фигура сверху - не должно
-      // корраптится»): the slot geometry the NEXT draw most recently recorded.
-      // Presentation-only - no logic reads it.
-      nextSlotsDbg: () => nextSlotsLog.slice(),
-      scoreTable: () => SCORE,
-      // AUTO-BALANCE V1 test surface: knob registry. tune(overrides) applies
-      // session-scoped overrides (tests/sims only - unknown or non-finite keys
-      // are reported in `ignored`, never thrown); tuneReset() restores the
-      // production defaults; knobs() snapshots the live state; knobMeta() exposes
-      // the frozen defaults + declared perturbation bounds to the tuner.
-      tune: tuneApply,
-      tuneReset: tuneResetAll,
-      knobs: () => Object.assign({}, knobState),
-      knobMeta: () => ({ defaults: Object.assign({}, KNOBS), bounds: Object.assign({}, KNOB_BOUNDS) }),
-      startDaily,
-      dailySeed: () => dailySeedFor(dailyDateString()),
-      dailyDateStr: dailyDateString,
-      dailyBest: () => dailyBestLoad(),
-      // DAILY STREAKS + FREEZE test surface: streakDbg() snapshots the ledger +
-      // persistence honesty; setStreak({...}) seeds scenarios (mirrors setWallet);
-      // buyFreeze() and countDailyRun(dayOverride) are the test entry points -
-      // the game-over path calls countDailyRun internally, so scenarios simulate
-      // consecutive days without playing 7 real runs.
-      streakDbg: () => ({ lastDay: streakLastDay, count: streakCount, freezes: streakFreezes, persisted: streakPersistOk }),
-      setStreak: (o) => {
-        const src = o && typeof o === "object" ? o : {};
-        streakLastDay = typeof src.lastDay === "string" ? src.lastDay : "";
-        streakCount = Math.max(0, Math.floor(Number(src.count)) || 0);
-        streakFreezes = Math.max(0, Math.floor(Number(src.freezes)) || 0);
-        streakSave();
-        updateStreakUI();
-      },
-      buyFreeze,
-      countDailyRun,
-      // presentation-only test hooks: fxSet/setFx scale the effect amplitude scalar
-      // (1 = full, 0 = none). They never touch logic state - the suite uses them to
-      // prove the juice layer cannot change grid/score/lines.
-      fxSet: fxSetFx,
-      setFx: fxSetFx,
-      // ITEMS V1 test surface: wallet economy, loadout purchases, in-run stock,
-      // target mode + cursor setters, and the combined snapshot. setWallet is a
-      // test-only pin (mirrors setLevel) so economy scenarios fund deterministically.
-      wallet: () => walletPts,
-      buy,
-      // score-scaled pricing test surface: the ONE price function every readout uses
-      itemPrice,
-      loadout: () => ({ bomb: loadoutB, cutter: loadoutC }),
-      useItem,
-      setItemCursor,
-      moveItemCursor,
-      confirmItem: confirmItemTarget,
-      cancelItem: cancelItemTarget,
-      setWallet: (n) => {
-        walletPts = Math.max(0, Math.floor(Number(n)) || 0);
-        walletSave();
-        updateItemUI();
-      },
-      // items v2 test pins: walletEarn (the direct 1:1 earn hook, NOT routed
-      // through earnMult) exposed so chip scenarios can assert the earn update
-      // without playing a whole run; live earn itself flows through syncWalletEarn
-      // (the updateHud chokepoint), which no lump at run end duplicates
-      walletEarn,
-      itemDbg: () => ({
-        wallet: walletPts,
-        loadout: { bomb: loadoutB, cutter: loadoutC },
-        stock: { bomb: stockB, cutter: stockC },
-        targetMode: itemTarget,
-        cursor: itemCursor ? { x: itemCursor.x, y: itemCursor.y } : null,
-        persisted: walletPersistOk
-      }),
-      // round-2: snapshot of fx firing counters (zeroed by fxReset on start, incremented
-      // only inside FX-gated hooks) so the suite can prove hooks fire and gating works
-      fxDbg,
-      // I18N test surface: setLang(code) applies a manual override (persisted under
-      // "zellLang") and re-renders every bound DOM string; langDbg() snapshots the
-      // resolved language, the override, the bundled set and the FULL table (the
-      // coverage check walks table[key][lang]); t() is exposed for the missing-key path
-      setLang,
-      langDbg: () => ({ lang, override: langManual, available: LANGS.slice(), table: I18N }),
-      t
+      snapshot
     };
   })();
 })();
