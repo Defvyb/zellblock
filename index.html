@@ -145,6 +145,16 @@
   never see it: the FX scalar that rule forces to 0 gates the class from JS. */
   @keyframes badge-bump { from { transform: scale(1.25); } to { transform: scale(1); } }
   .rail-badge.bump { animation: badge-bump 150ms ease-out; }
+  /* live price tag (owner honesty mandate 2026-12-06): the price is VISIBLE
+  BEFORE the tap. Absolutely positioned under the round button - the rail is
+  already absolute over the board, so the tag can never shift layout or add
+  scroll (zero-scroll invariant). pointer-events off: it never eats a tap. */
+  .rail-price {
+    position: absolute; bottom: -8px; left: 50%; transform: translateX(-50%);
+    font-size: 9px; font-weight: 700; line-height: 12px; padding: 0 4px;
+    border-radius: 7px; background: rgba(26, 31, 53, .85); color: var(--text);
+    border: 1px solid var(--line); pointer-events: none; opacity: .9; white-space: nowrap;
+  }
 </style>
 </head>
 <body>
@@ -194,8 +204,8 @@
     listeners. Stock > 0 -> useItem with a smart default cursor; stock 0 -> the
     item sheet (buy path) opens instead. -->
     <div id="itemRail" class="item-rail">
-      <button id="railBomb" class="rail-btn" aria-label="Bomb">&#128163;<span id="railBombCount" class="rail-badge">0</span></button>
-      <button id="railCutter" class="rail-btn" aria-label="Cutter">&#9986;<span id="railCutterCount" class="rail-badge">0</span></button>
+      <button id="railBomb" class="rail-btn" aria-label="Bomb">&#128163;<span id="railBombCount" class="rail-badge">0</span><span id="railBombPrice" class="rail-price">1500</span></button>
+      <button id="railCutter" class="rail-btn" aria-label="Cutter">&#9986;<span id="railCutterCount" class="rail-badge">0</span><span id="railCutterPrice" class="rail-price">4000</span></button>
     </div>
   </div>
 </main>
@@ -299,6 +309,14 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     itemCutterCost: 4000, // earned-point wallet price per cutter
     itemBombCap: 3,     // hard in-run stock cap (G4)
     itemCutterCap: 1,   // hard in-run stock cap (G4)
+    // SCORE-SCALED PRICING (owner 2026-12-06: «чем лучше играешь, тем дороже
+    // спасение»): price(kind) = base(kind) * (1 + floor(runScore / step) * mult),
+    // rounded to the nearest 10. runScore = the CURRENT run's score (0 before the
+    // run / on the overlay, so overlay purchases stay at the base price). The
+    // wallet remains the currency: the price scales with score, payment comes
+    // from the wallet (the funds gate is unchanged).
+    priceScoreStep: 10000, // run-score points per price step
+    priceStepMult: 0.5,    // +50% of the base price per step
   });
   // Declared perturbation bounds: the tuner (tune.js) stays inside these; the
   // registry itself only declares them, it never enforces them at runtime.
@@ -309,6 +327,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     combo: [0, 200], b2bMult: [1, 3],
     itemBombCost: [500, 5000], itemCutterCost: [1000, 10000],
     itemBombCap: [1, 5], itemCutterCap: [1, 3],
+    priceScoreStep: [1000, 100000], priceStepMult: [0, 2],
   });
   // Live state: session-scoped overrides for tests/sims. Production never
   // writes here: defaults === KNOBS until __tetris.tune() says otherwise.
@@ -1380,6 +1399,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   function updateHud() {
     document.getElementById("score").textContent = score;
     document.getElementById("level").textContent = level;
+    // live rail price tags track the run score through the ONE price source
+    updateRailPrices();
   }
   function cell(ctx, x, y, color, size, alpha = 1, inset = 0) {
     ctx.globalAlpha = alpha;
@@ -2458,9 +2479,24 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // Costs/caps live in the knob registry (itemBombCost/itemCutterCost/
   // itemBombCap/itemCutterCap): getters keep these tables the single read
   // surface while __tetris.tune() overrides stay visible through them.
+  // SCORE-SCALED PRICING (owner 2026-12-06): itemPrice() is THE single source
+  // of truth for every price - formula, buy() deduction, overlay rows, sheet
+  // labels, rail price tags. No duplicated formulas anywhere else.
+  // price(kind) = base(kind) * (1 + floor(runScore / priceScoreStep) *
+  // priceStepMult), rounded to the nearest 10. runScore is the CURRENT run's
+  // score: 0 before the run / on the overlay (running=false), so overlay
+  // purchases stay at the base price. The wallet remains the currency.
+  function runScore() { return running ? score : 0; }
+  function itemPrice(kind) {
+    const base = kind === "bomb" ? knob("itemBombCost") : knob("itemCutterCost");
+    const step = Math.max(1, Math.trunc(knob("priceScoreStep")) || 1);
+    const steps = Math.floor(Math.max(0, runScore()) / step);
+    const raw = base * (1 + steps * knob("priceStepMult"));
+    return Math.max(10, Math.round(raw / 10) * 10);
+  }
   const ITEM_COST = Object.freeze({
-    get bomb() { return knob("itemBombCost"); },
-    get cutter() { return knob("itemCutterCost"); },
+    get bomb() { return itemPrice("bomb"); },
+    get cutter() { return itemPrice("cutter"); },
   });
   const ITEM_CAP = Object.freeze({
     get bomb() { return knob("itemBombCap"); },
@@ -2835,6 +2871,16 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   const walletWarnSheetEl = document.getElementById("walletWarnSheet");
   const railBombCountEl = document.getElementById("railBombCount");
   const railCutterCountEl = document.getElementById("railCutterCount");
+  // items v2 (pricing run, owner honesty mandate 2026-12-06): live price tags
+  // under the rail buttons - the price is visible BEFORE the tap. One readout,
+  // one source: itemPrice(), compacted through fmtPts. Absolute-positioned CSS
+  // over an absolute rail: zero layout shift, zero scroll (invariant holds).
+  const railBombPriceEl = document.getElementById("railBombPrice");
+  const railCutterPriceEl = document.getElementById("railCutterPrice");
+  function updateRailPrices() {
+    if (railBombPriceEl) railBombPriceEl.textContent = fmtPts(itemPrice("bomb"));
+    if (railCutterPriceEl) railCutterPriceEl.textContent = fmtPts(itemPrice("cutter"));
+  }
   // items-juice (RailBadgeStockTick): last-rendered stock per kind. A DECREMENT
   // seen through this ONE update path during a live run is the cost of a shot -
   // it pops the badge once. endGame/finishSprint zero the stock with
@@ -2842,8 +2888,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   const badgeSnap = { bomb: 0, cutter: 0 };
   function updateItemUI() {
     if (sheetWalletEl) sheetWalletEl.textContent = t("ov.wallet") + " " + walletPts;
-    if (sheetBombLblEl) sheetBombLblEl.textContent = t("ov.bomb") + " " + stockB;
-    if (sheetCutterLblEl) sheetCutterLblEl.textContent = t("ov.cutter") + " " + stockC;
+    // sheet rows carry the LIVE dynamic price next to the stock (honesty: the
+    // price is visible before the tap; one source: itemPrice via ITEM_COST)
+    if (sheetBombLblEl) sheetBombLblEl.textContent = t("ov.bomb") + " " + stockB + " · " + fmtPts(ITEM_COST.bomb);
+    if (sheetCutterLblEl) sheetCutterLblEl.textContent = t("ov.cutter") + " " + stockC + " · " + fmtPts(ITEM_COST.cutter);
     if (loWalletEl) loWalletEl.textContent = t("ov.wallet") + " " + walletPts;
     if (loBombLblEl) loBombLblEl.textContent = t("ov.bomb") + " " + loadoutB + "/" + ITEM_CAP.bomb + " · " + ITEM_COST.bomb;
     if (loCutterLblEl) loCutterLblEl.textContent = t("ov.cutter") + " " + loadoutC + "/" + ITEM_CAP.cutter + " · " + ITEM_COST.cutter;
@@ -2851,6 +2899,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (walletChipEl) walletChipEl.textContent = "◆ " + fmtPts(walletPts);
     if (railBombCountEl) railBombCountEl.textContent = String(stockB);
     if (railCutterCountEl) railCutterCountEl.textContent = String(stockC);
+    updateRailPrices(); // the rail price tags read the same itemPrice source
     // stock-tick pop: the decrement that enters target mode IS the cost of the
     // shot - pop that badge once (transform-only CSS). Gated to a live run with
     // the same kind in target mode, so restarts (KeyR) and run-end zeroes
@@ -2901,13 +2950,38 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // sheet path and the overlay loadout path stay unchanged.
   const railBombEl = document.getElementById("railBomb");
   const railCutterEl = document.getElementById("railCutter");
+  // ONE-TAP QUICK-BUY-AND-USE (owner decision 2026-12-06: «в один клик быстро
+  // получить бомбу по сути это сразу и покупка и применение»). Stock 0 + funds:
+  // deduct EXACTLY the dynamic price, stock becomes 1, enter target mode with
+  // the smart default cursor IN THE SAME TAP (no sheet). Stock 0 + no funds:
+  // the existing buy path (sheet, now showing the dynamic price). Cap reached:
+  // the existing refusal (deny flash) - a quick-buy never over-sells (G4).
+  // Stock > 0: unchanged (target mode; useItem owns the re-tap path).
   function railTap(kind) {
     const have = kind === "bomb" ? stockB : stockC;
-    if (have <= 0) {
-      if (itemSheetEl) { updateItemUI(); itemSheetEl.classList.remove("hidden"); }
+    if (have > 0) {
+      if (useItem(kind)) { hideItemSheet(); draw(); }
       return;
     }
-    if (useItem(kind)) { hideItemSheet(); draw(); }
+    const cap = kind === "bomb" ? ITEM_CAP.bomb : ITEM_CAP.cutter;
+    if (have >= cap) { denyFlash(kind); return; } // refusal, never over-sell
+    const price = itemPrice(kind);
+    if (walletPts < price) {
+      if (itemSheetEl) { updateItemUI(); itemSheetEl.classList.remove("hidden"); }
+      return; // the sheet shows the live price - the player sees it before any spend
+    }
+    walletPts -= price; // the wallet remains the currency: payment from the wallet
+    walletSave();
+    if (kind === "bomb") stockB = 1; else stockC = 1;
+    updateItemUI();
+    if (useItem(kind)) { hideItemSheet(); draw(); return; }
+    // cannot use right now (not a calm moment / nothing worth targeting): never
+    // charge for an item the player cannot use - full rollback, sheet opens
+    if (kind === "bomb") stockB = 0; else stockC = 0;
+    walletPts += price;
+    walletSave();
+    updateItemUI();
+    if (itemSheetEl) { updateItemUI(); itemSheetEl.classList.remove("hidden"); }
   }
   if (railBombEl) railBombEl.addEventListener("click", () => railTap("bomb"));
   if (railCutterEl) railCutterEl.addEventListener("click", () => railTap("cutter"));
@@ -3021,6 +3095,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // test-only pin (mirrors setLevel) so economy scenarios fund deterministically.
     wallet: () => walletPts,
     buy,
+    // score-scaled pricing test surface: the ONE price function every readout uses
+    itemPrice,
     loadout: () => ({ bomb: loadoutB, cutter: loadoutC }),
     useItem,
     setItemCursor,
