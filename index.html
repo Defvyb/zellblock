@@ -132,6 +132,8 @@
     font-size: 18px; line-height: 1; cursor: pointer; touch-action: manipulation; opacity: .8;
   }
   .rail-btn:active { opacity: 1; }
+  /* deny flash: a refused item press (empty board) lights the button red briefly */
+  .rail-btn.deny { border-color: #ff5470; box-shadow: 0 0 0 2px rgba(255, 84, 112, .55); opacity: 1; }
   .rail-badge {
     position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 3px;
     border-radius: 9px; background: var(--accent); color: #06281f;
@@ -2374,36 +2376,83 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     updateItemUI();
     return true;
   }
-  // smart default targets (OWNER DECISION 2026-12-06): the cutter row defaults to
-  // the BOTTOM-MOST holey row (>=1 empty cell) that is NOT among the top 2 rows;
-  // if no holey row qualifies, the bottom-most OCCUPIED row; else row ROWS-1.
-  // The bomb cursor defaults to the bottom-most holey row's FIRST EMPTY cell;
-  // the v1 default ({x:4, y:ROWS-1}) is the fallback on a completely full board.
-  function bottomHoleyRow() {
-    for (let y = ROWS - 1; y >= 2; y--) if (grid[y].some(v => !v)) return y;
+  // Smart default targets - REWORKED in this cycle run (2026-12-06 playtest
+  // findings 1+2) on top of the owner's decision: «дырявую... но не сверху, то
+  // есть закрытую какуюто полость скорее или самую нижнюю». "Holey" means cells
+  // AND holes - a fully empty row is NEVER a target (cutting it cuts air).
+  // Priority, all scans bottom-up, cavity/holey scans exclude the top 2 rows
+  // (y >= 2):
+  //   1. bottom-most CLOSED CAVITY row: a maximal empty run strictly interior
+  //      (flanked by filled cells on both sides). A gap touching a board edge
+  //      is an "edge hole", not a cavity (playtest finding 2: edge holes at
+  //      row 18 must NOT beat the closed 3-cell pocket at row 17).
+  //   2. else bottom-most HOLEY row: >=1 filled AND >=1 empty cell.
+  //   3. else bottom-most OCCUPIED row (any y).
+  //   4. else row ROWS-1.
+  // Bomb cursor: same row priority, x = first empty cell of that row; the v1
+  // fallback {x:4, y:ROWS-1} stays for a full target row / completely full board.
+  function bottomCavityRow() {
+    for (let y = ROWS - 1; y >= 2; y--) {
+      const row = grid[y];
+      let x = 0;
+      while (x < COLS) {
+        if (row[x]) { x++; continue; }
+        let b = x;
+        while (b < COLS && !row[b]) b++;
+        if (x > 0 && b < COLS) return y; // run [x, b-1] flanked by filled cells
+        x = b;
+      }
+    }
     return -1;
   }
+  function bottomHoleyRow() {
+    for (let y = ROWS - 1; y >= 2; y--)
+      if (grid[y].some(v => v) && grid[y].some(v => !v)) return y;
+    return -1;
+  }
+  function itemTargetRow() {
+    const cav = bottomCavityRow();
+    if (cav >= 0) return cav;
+    const holey = bottomHoleyRow();
+    if (holey >= 0) return holey;
+    // rule 3 (spec, cutter-smart-default cycle run 2026-12-06): the occupied
+    // fallback scans ANY y - only the cavity/holey scans exclude the top 2 rows.
+    // A board whose only cells live in rows 0-1 is a near-top-out stack; cutting
+    // it beats refusing. A COMPLETELY empty board still returns -1 (useItem
+    // refuses - never cut air, playtest finding 1).
+    for (let y = ROWS - 1; y >= 0; y--) if (grid[y].some(v => v)) return y;
+    return -1; // completely empty board: nothing worth targeting (deny flash)
+  }
   function itemDefaultCursor(kind) {
-    if (kind === "cutter") {
-      let y = bottomHoleyRow();
-      if (y < 0) {
-        for (let yy = ROWS - 1; yy >= 0; yy--) if (grid[yy].some(v => v)) { y = yy; break; }
-      }
-      if (y < 0) y = ROWS - 1;
-      return { x: 0, y };
-    }
-    const bh = bottomHoleyRow();
-    if (bh >= 0) {
-      const x = grid[bh].findIndex(v => !v);
-      if (x >= 0) return { x, y: bh };
-    }
-    return { x: 4, y: ROWS - 1 }; // v1 default fallback
+    const y = itemTargetRow();
+    if (y < 0) return { x: 4, y: ROWS - 1 }; // v1 fallback; useItem refuses before this matters
+    if (kind === "cutter") return { x: 0, y };
+    const x = grid[y].findIndex(v => !v);
+    if (x >= 0) return { x, y };
+    return { x: 4, y: ROWS - 1 }; // v1 default fallback (full target row)
+  }
+  // CYCLE DECISION (owner session, 2026-12-06, resolving playtest finding 1):
+  // on a board with nothing worth targeting, using an item is REFUSED with a
+  // deny flash on its rail button - stock stays, target mode never opens.
+  // Cutting/blowing air wastes a 4000/1500-point item; the owner's spec is a
+  // USEFUL cut ("дырявую... закрытую полость... или самую нижнюю").
+  function denyFlash(kind) {
+    const el = kind === "bomb" ? railBombEl : railCutterEl;
+    if (!el || !el.classList) return;
+    el.classList.add("deny");
+    const t0 = performance.now();
+    const step = () => {
+      if (performance.now() - t0 >= 350) el.classList.remove("deny");
+      else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
   function useItem(kind) {
     if (itemTarget) return false;
     if (!running || paused || gameOver || anim || pendingLock) return false; // a calm moment only
     const have = kind === "bomb" ? stockB : kind === "cutter" ? stockC : 0;
     if (have <= 0) return false;
+    if (itemTargetRow() < 0) { denyFlash(kind); return false; } // empty board: refuse, never waste an item on air
     if (kind === "bomb") stockB--; else stockC--; // stock leaves on entry; cancel restores it
     itemTarget = kind;
     itemCursor = itemDefaultCursor(kind); // smart default: the player can still steer the row
