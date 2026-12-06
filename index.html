@@ -90,6 +90,7 @@
       <p id="ovInfo" class="info hidden"></p>
       <button id="ovBtn">Play</button>
       <button id="ovSprintBtn" class="secondary">Sprint 40L</button>
+      <button id="ovDailyBtn" class="secondary">Daily seed</button>
     </div>
   </div>
 </main>
@@ -126,6 +127,21 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     Z: { m: [[1,1,0],[0,1,1],[0,0,0]], c: "#f87171" },
   };
   const TYPES = Object.keys(SHAPES);
+
+  // ---- canonical scoring table: the single source of truth for every scoring
+  // constant. finishClear/softDrop/hardDrop read from here - no literal
+  // duplication left in the scoring paths. Values are the settled 2026-12-06
+  // constants (feature A); this table is a value-neutral refactor, not a rebalance.
+  const SCORE = Object.freeze({
+    clear: Object.freeze([0, 100, 300, 500, 800]),        // [0,100,300,500,800][n] * (level+1)
+    tspin: Object.freeze([0, 800, 1200, 1600, 0]),        // single/double/triple * (level+1)
+    perfectClear: Object.freeze([0, 800, 1200, 1800, 2000]), // by n * (level+1)
+    combo: 50,                                            // * comboCount * (level+1)
+    b2bMult: 1.5,                                         // x1.5 on consecutive difficult clears
+    softDropPoint: 1,                                     // per cell, FLAT (no level multiplier)
+    hardDropPoint: 2,                                     // per cell, FLAT (no level multiplier)
+    levelLines: 10,                                       // level up every 10 lines
+  });
 
   // ---- presentation-only juice: one scalar gates EVERY fx block; all juice
   // state lives in the side object below and is never written into
@@ -283,6 +299,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   const assistBtn = document.getElementById("assistBtn");
   const ovInfo = document.getElementById("ovInfo");
   const ovSprintBtn = document.getElementById("ovSprintBtn");
+  const ovDailyBtn = document.getElementById("ovDailyBtn");
   const boardbox = document.querySelector("main");
   let boardQ = 1;
 
@@ -301,6 +318,106 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // Sprint: goal mode next to the normal game; the timer reads the GAME clock
   // (the same performance.now() the loop and the glide use - never Date.now()).
   let sprintMode = false, sprintGoal = 40, sprintT0 = 0, sprintFinalMs = 0, sprintDone = false;
+
+  // ---- async-multiplayer foundation: seeded RNG, input log, daily seed mode ----
+  // Seeded RNG: mulberry32 drives the 7-bag shuffle. Production stays random-per-
+  // run (Date-derived seed); ?seed=NNN in the URL - or a tgWebAppStartParam
+  // carrying seed=NNN - pins the bag stream for tests and replays. The fx layer
+  // keeps Math.random for particles: presentation only, never gameplay input.
+  let seed = 0, seedSource = "date", rngState = 0;
+  function rngNext() { // mulberry32
+    rngState = (rngState + 0x6D2B79F5) | 0;
+    let t = rngState;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t = Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }
+  function deriveDateSeed() { // splitmix-style avalanche over Date.now(): random per run
+    let t = Date.now();
+    t = Math.imul(t ^ (t >>> 16), 0x85ebca6b);
+    t = Math.imul(t ^ (t >>> 13), 0xc2b2ae35);
+    return (t ^ (t >>> 16)) >>> 0;
+  }
+  function detectInitialSeed() {
+    let found = null, source = "date";
+    const qs = (typeof location !== "undefined" && location && location.search) ? location.search : "";
+    let m = /(?:^|[?&#])seed=(\d+)/.exec(qs);
+    if (m) { found = m[1]; source = "url"; }
+    if (found === null) {
+      const iu = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initDataUnsafe;
+      const sp = iu && iu.start_param;
+      if (sp != null) {
+        const m2 = /(?:^|[?&#])seed=(\d+)/.exec(String(sp));
+        if (m2) { found = m2[1]; source = "tg-start-param"; }
+      }
+    }
+    if (found !== null) { seed = Math.trunc(Number(found)) >>> 0; seedSource = source; }
+    else { seed = deriveDateSeed(); seedSource = "date"; }
+    rngState = seed | 0;
+  }
+  // reseed(s): rebuild bag+queue from s (test surface; call start() afterwards).
+  function reseed(s) {
+    const n = Number(s);
+    seed = (isFinite(n) ? Math.trunc(n) : 0) >>> 0;
+    seedSource = "reseed";
+    rngState = seed | 0;
+    bag = []; queue = [];
+    for (let i = 0; i < 3; i++) queue.push(takeFromBag());
+  }
+  // Input log: every gameplay-relevant player action from start() to game over
+  // as a compact code, with the run's seed in the header. Stable JSON-able format:
+  //   L/R  move left/right        W/Q  rotate CW/CCW (KeyX/ArrowUp, KeyZ)
+  //   S    soft drop call         H    hard drop
+  //   C    hold                   A/V  AUTO/SLIDE toggle (placement-relevant)
+  // Non-placement inputs (pause, restart, fx) are NOT logged. A future server
+  // re-simulates (seed, log) through the SAME handlers to verify scores.
+  let logSeed = 0, actLog = [];
+  function logAct(code) { actLog.push(code); }
+  // Daily seed mode: a run pinned to today's date (YYYYMMDD hashed). Pure board
+  // (7-bag only), own separated leaderboard per the settled decision; local
+  // per-date best under its OWN localStorage key (never the sprint key).
+  let dailyMode = false, dailyDate = "";
+  function dailyDateString() {
+    const d = new Date();
+    const p = n => String(n).padStart(2, "0");
+    return "" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate());
+  }
+  function dailySeedFor(ds) { // FNV-1a over the YYYYMMDD string
+    let h = 0x811c9dc5;
+    for (let i = 0; i < ds.length; i++) { h ^= ds.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+    return h >>> 0;
+  }
+  function dailyBestKey(ds) { return "bestDaily" + (ds || dailyDate); }
+  function dailyBestLoad(ds) {
+    try {
+      const v = localStorage.getItem(dailyBestKey(ds));
+      return v == null ? null : Number(v);
+    } catch (e) { return null; }
+  }
+  function dailyBestSave(sc) {
+    try {
+      const b = dailyBestLoad();
+      if (b == null || sc > b) localStorage.setItem(dailyBestKey(), String(sc));
+    } catch (e) { /* private mode / quota: daily best is best-effort */ }
+  }
+  function startDaily() {
+    dailyDate = dailyDateString();
+    reseed(dailySeedFor(dailyDate));
+    start();
+    dailyMode = true; // start() clears it: re-arm right after
+  }
+  // grid hash for replay snapshots: FNV-1a over every cell (position-sensitive)
+  function gridHash() {
+    let h = 0x811c9dc5;
+    for (let y = 0; y < ROWS; y++)
+      for (let x = 0; x < COLS; x++) {
+        const v = grid[y][x];
+        const s = (v === null || v === undefined) ? "." : String(v);
+        for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i) + y * 31 + x; h = Math.imul(h, 0x01000193); }
+      }
+    return (h >>> 0).toString(16);
+  }
+  function snapshot() { return { gridHash: gridHash(), score, lines, level, over: gameOver }; }
   // Haptics: no toggle pill (layout frozen) - on by default, never per-move.
   // hapticDbg is the test-surface counter snapshot behind __tetris.hapticsDbg().
   let hapticsOn = true;
@@ -341,7 +458,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   function refillBag() {
     const b = TYPES.slice();
     for (let i = b.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(rngNext() * (i + 1)); // seeded stream: replay/daily pin the bag order
       [b[i], b[j]] = [b[j], b[i]];
     }
     bag = bag.concat(b);
@@ -382,6 +499,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       if (!collideAt(r, cur.x + kick, cur.y)) {
         cur.m = r; cur.x += kick; bestDirty = true;
         rotFlag = true; // last successful rotation: opens the T-spin window (cleared by move/softDrop)
+        logAct(dir > 0 ? "W" : "Q"); // successful rotations only: a failed rotate is a no-op
         // rotate micro-pop (presentation only): rate-limited to one pop per 60ms
         if (FX && !anim) {
           const n = performance.now();
@@ -601,26 +719,26 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // and any non-difficult clear re-opens the window.
     const difficult = anim.depth && (anim.n === 4 || tspinClear);
     const b2bApplied = difficult && b2bStreak > 0;
-    let base = [0, 100, 300, 500, 800][anim.n];
-    if (tspinClear) base = [0, 800, 1200, 1600, 0][anim.n]; // T-spin single/double/triple
+    let base = SCORE.clear[anim.n];
+    if (tspinClear) base = SCORE.tspin[anim.n]; // T-spin single/double/triple
     let clearScore = base * (lvAtScore + 1);
-    if (b2bApplied) clearScore = Math.round(clearScore * 1.5);
+    if (b2bApplied) clearScore = Math.round(clearScore * SCORE.b2bMult);
     b2bStreak = difficult ? b2bStreak + 1 : 0;
     score += clearScore;
     if (anim.depth) {
-      // combo: +50 * comboCount * (level+1), comboCount = consecutive clearing
-      // locks - 1 (the streak itself is maintained in doLock)
+      // combo: +SCORE.combo * comboCount * (level+1), comboCount = consecutive
+      // clearing locks - 1 (the streak itself is maintained in doLock)
       const comboCount = comboStreak - 1;
-      if (comboCount > 0) score += 50 * comboCount * (lvAtScore + 1);
+      if (comboCount > 0) score += SCORE.combo * comboCount * (lvAtScore + 1);
       if (tspinClear) tspinCount++;
       // Perfect Clear: the splice above just emptied the grid
       if (grid.every(row => row.every(v => !v))) {
-        score += [0, 800, 1200, 1800, 2000][anim.n] * (lvAtScore + 1);
+        score += SCORE.perfectClear[anim.n] * (lvAtScore + 1);
         pcCount++;
         if (FX) fx.pcBannerAt = performance.now(); // canvas banner, presentation only
       }
     }
-    const nl = Math.floor(lines / 10) + 1;
+    const nl = Math.floor(lines / SCORE.levelLines) + 1;
     if (nl > level) {
       level = nl; dropInterval = Math.max(80, 800 - (level - 1) * 70);
       if (FX) {
@@ -1330,6 +1448,12 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   function loop(t) {
     if (!running) { raf = 0; return; } // drop the rAF chain once the game ends instead of spinning forever
     raf = requestAnimationFrame(loop);
+    stepFrame(t);
+  }
+  // One simulation frame, factored out of loop() so replay() can drive the VERY
+  // SAME state machine synchronously (no parallel simulation): rAF cadence in
+  // live play, synthetic cadence inside replay(). Body unchanged from the loop.
+  function stepFrame(t) {
     if (paused || gameOver) { lastTime = t; return; }
     const dt = t - lastTime;
     lastTime = t;
@@ -1451,6 +1575,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     gameOver = false; paused = false;
     comboStreak = 0; b2bStreak = 0; tspinCount = 0; pcCount = 0; rotFlag = false;
     sprintMode = false; sprintDone = false; sprintFinalMs = 0; // a plain start() leaves goal mode
+    dailyMode = false; // a plain start() leaves daily mode (startDaily re-arms it after start())
+    logSeed = seed; actLog = []; // input log: seed header + fresh action list for this run
     fxReset(); // presentation-only hygiene: every fx struct starts empty on a new game
     if (FX) { // CRT power-on bookend + ambient hue anchored to level 1
       fx.bootAt = performance.now();
@@ -1486,7 +1612,17 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     }
     ovTitle.textContent = "GAME OVER";
     ovBtn.textContent = "Play again";
-    if (ovInfo) ovInfo.classList.add("hidden");
+    if (dailyMode) {
+      // daily run: own separated board (pure) - local per-date best + share line
+      dailyBestSave(score);
+      const best = dailyBestLoad();
+      ovTitle.textContent = "DAILY RUN COMPLETE";
+      if (ovInfo) {
+        ovInfo.textContent = "Zellblock daily " + dailyDate + ": " + score + " (pure)" +
+          (best != null ? " · best " + best : "");
+        ovInfo.classList.remove("hidden");
+      }
+    } else if (ovInfo) ovInfo.classList.add("hidden");
     overlay.classList.remove("hidden");
   }
   function togglePause() {
@@ -1506,11 +1642,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   }
   function toggleAuto() { // power-user path (KeyA): AUTO alone
     autoMode = !autoMode;
+    logAct("A"); // assist toggles ARE placement-relevant: the log carries them
     syncAssistUI();
     bestDirty = true;
   }
   function toggleSlide() { // power-user path (KeyV): SLIDE alone; the slide search stays gated on autoMode && slideMode && !manualRot
     slideMode = !slideMode;
+    logAct("V");
     syncAssistUI();
     bestDirty = true;
   }
@@ -1518,11 +1656,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     const on = !(autoMode || slideMode);
     autoMode = on;
     slideMode = on;
+    logAct("A"); logAct("V"); // replay applies them as the two individual toggles: same end state
     syncAssistUI();
     bestDirty = true;
   }
   function doHold() {
     if (!canHold || !running || paused || gameOver || pendingLock) return; // swapping mid-glide would stamp the swapped-in piece into the spawn rows
+    logAct("C");
     canHold = false;
     const t = cur.type;
     manualRot = false;
@@ -1541,31 +1681,33 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   }
   function softDrop() {
     if (!cur || pendingLock) return;
+    logAct("S"); // logged per CALL (a blocked call locks - replay must re-run it too)
     if (!collide(cur, 0, 1)) {
       cur.y++; dropTimer = 0; rotFlag = false; // a soft drop closes the T-spin window
-      // Drop points: 1 pt per cell, FLAT (no level multiplier). Manual play only -
-      // depth stays manual, the AUTO assist never pays drop points.
-      if (!autoMode) { score += 1; updateHud(); }
+      // Drop points: SCORE.softDropPoint per cell, FLAT (no level multiplier).
+      // Manual play only - depth stays manual, the AUTO assist never pays drop points.
+      if (!autoMode) { score += SCORE.softDropPoint; updateHud(); }
     }
     else lock();
   }
   function hardDrop() {
     if (!cur || anim) return;
+    logAct("H");
     if (FX) fx.waveOn = true; // pending hard-drop shockwave; doLock consumes it at commit
-    // Drop points: 2 pts per cell fallen, FLAT (no level multiplier), manual play
-    // only. Distance is the gravity landing of the committed matrix - the same
-    // landing lock() performs; nothing else about the placement is re-derived.
+    // Drop points: SCORE.hardDropPoint per cell fallen, FLAT (no level multiplier),
+    // manual play only. Distance is the gravity landing of the committed matrix -
+    // the same landing lock() performs; nothing else about the placement is re-derived.
     if (!autoMode) {
       let dist = 0;
       while (!collide(cur, 0, dist + 1)) dist++;
-      if (dist > 0) { score += 2 * dist; updateHud(); }
+      if (dist > 0) { score += SCORE.hardDropPoint * dist; updateHud(); }
     }
     if (pendingLock) { fxTrailClear(); pendingLock = null; doLock(); return; }
     lock();
   }
   function move(dx) {
     if (!cur || anim || pendingLock) return;
-    if (!collide(cur, dx)) { cur.x += dx; bestDirty = true; rotFlag = false; } // a lateral move closes the T-spin window
+    if (!collide(cur, dx)) { cur.x += dx; bestDirty = true; rotFlag = false; logAct(dx < 0 ? "L" : "R"); } // a lateral move closes the T-spin window
   }
 
   ovBtn.addEventListener("click", () => {
@@ -1574,6 +1716,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     else start();
   });
   if (ovSprintBtn) ovSprintBtn.addEventListener("click", () => startSprint(40));
+  if (ovDailyBtn) ovDailyBtn.addEventListener("click", startDaily);
   assistBtn.addEventListener("click", toggleAssist);
 
   document.addEventListener("keydown", e => {
@@ -1656,14 +1799,61 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
 
   grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
   cur = null; bag = []; queue = [];
+  // seed resolution at init: ?seed=NNN / tgWebAppStartParam seed=NNN pin the bag
+  // stream; otherwise a Date-derived seed keeps production random-per-run.
+  detectInitialSeed();
   // themeParams are read ONCE at init: mapped into themeState (JS variables that
   // draw() reads). Absent in a plain browser -> applyThemeParams is a no-op and
   // the hardcoded colors stay.
   applyThemeParams(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.themeParams);
   fit();
   draw();
+  // ---- replay hook: start a fresh game with the log's seed and re-apply its
+  // actions through the SAME functions the input handlers call (applyInputCode),
+  // settling between actions with stepFrame() - the loop's own frame body. No
+  // parallel simulation: replay == live run by construction. Returns a JSON-able
+  // final snapshot {gridHash, score, lines, level, over} or null on a bad log.
+  function applyInputCode(code) {
+    switch (code) {
+      case "L": move(-1); break;
+      case "R": move(1); break;
+      case "W": tryRotate(1); break;
+      case "Q": tryRotate(-1); break;
+      case "S": softDrop(); break;
+      case "H": hardDrop(); break;
+      case "C": doHold(); break;
+      case "A": toggleAuto(); break;
+      case "V": toggleSlide(); break;
+      default: break; // unknown codes are ignored: the log format stays forward-compatible
+    }
+  }
+  function replay(log) {
+    if (!log || typeof log.seed !== "number" || !Array.isArray(log.log)) return null;
+    reseed(log.seed);
+    start();
+    let t = performance.now();
+    let guard = 0;
+    const settled = () => gameOver || (!anim && !pendingLock && cur);
+    const step = () => {
+      if (pendingLock) { // glide complete: commit through the same path hardDrop takes
+        fxTrailClear(); pendingLock = null; doLock();
+        return;
+      }
+      t += 16.667; // the frame quantum the harness tick() and live rAF use
+      stepFrame(t);
+    };
+    for (const code of log.log) {
+      while (!settled() && guard++ < 20000) step();
+      if (gameOver) break;
+      applyInputCode(code);
+    }
+    while (!settled() && guard++ < 20000) step();
+    lastTime = performance.now(); // hand the clock back to the live rAF loop
+    return snapshot();
+  }
+
   window.__tetris = { get state() { return { grid, cur, autoMode, slideMode, score, lines, level, anim, running, gameOver,
-    sprintMode, sprintGoal, sprintDone,
+    sprintMode, sprintGoal, sprintDone, dailyMode, dailyDate,
     sprintMs: sprintDone ? sprintFinalMs : (sprintMode ? performance.now() - sprintT0 : 0) }; }, start, move, hardDrop, toggleAuto, toggleSlide, toggleAssist, best: () => curBest(),
     // feature-B test surface: sprint goal + local best, haptic counters, theme mapping
     startSprint, bestSprint: bestSprintLoad, hapticsDbg: hapticsDbgSnap, themeDbg: themeDbgSnap,
@@ -1676,6 +1866,22 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // (consecutive clearing locks - 1), b2b = current difficult-clear streak,
     // tspin/pc = lifetime scored T-spins / Perfect Clears (manual play only)
     scoreDbg: () => ({ combo: Math.max(0, comboStreak - 1), b2b: b2bStreak, tspin: tspinCount, pc: pcCount }),
+    // async-multiplayer foundation test surface: seeded RNG, input log, replay,
+    // canonical scoring table, daily seed mode (own separated board + best key)
+    seedDbg: () => ({ seed, source: seedSource }),
+    reseed,
+    // re-derive the production default (Date) seed: verifies the default surface
+    // on demand, after other scenarios have used reseed()
+    useDateSeed: () => { seed = deriveDateSeed(); seedSource = "date"; rngState = seed | 0; },
+    inputLog: () => ({ seed: logSeed, log: actLog.slice() }),
+    replay,
+    snapshot,
+    queueDbg: () => ({ queue: queue.slice(), bag: bag.slice() }),
+    scoreTable: () => SCORE,
+    startDaily,
+    dailySeed: () => dailySeedFor(dailyDateString()),
+    dailyDateStr: dailyDateString,
+    dailyBest: () => dailyBestLoad(),
     // presentation-only test hooks: fxSet/setFx scale the effect amplitude scalar
     // (1 = full, 0 = none). They never touch logic state - the suite uses them to
     // prove the juice layer cannot change grid/score/lines.
