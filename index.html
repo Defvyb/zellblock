@@ -54,6 +54,7 @@
     align-items: center; justify-content: center; gap: 14px;
     background: rgba(10,13,26,.85); border-radius: 10px; backdrop-filter: blur(3px);
     line-height: 1.4;
+    z-index: 20; /* keeps the start/game-over overlay ABOVE the floating item rail (items v2) */
   }
   .overlay h2 { font-size: clamp(20px, 5vh, 30px); letter-spacing: 3px; }
   .overlay button {
@@ -92,6 +93,30 @@
   .sheet-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
   .sheet-row span { color: var(--text); font-size: 12px; letter-spacing: 1px; font-weight: 700; }
   .sheet-hint { color: var(--dim); font-size: 10px; letter-spacing: .5px; }
+  /* ---- ITEMS V2 (owner phone playtest, 2026-12-06): header wallet chip,
+  persistence warning lines, floating item rail. The chip is an inline addition
+  next to ASSIST that shrinks to icon size at <=430px (NEXT is already hidden
+  there); the rail buttons are ABSOLUTELY positioned inside .boardwrap - neither
+  enters the document flow, so the zero-scroll invariant holds. */
+  #walletChip {
+    flex: none; background: var(--panel); color: var(--accent); border: 1px solid var(--line);
+    border-radius: 10px; padding: 8px 10px; font-size: 11px; font-weight: 700;
+    letter-spacing: 1px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  @media (max-width: 430px) { #walletChip { padding: 8px 6px; letter-spacing: 0; } }
+  .wallet-warn { color: #ffb4a2; font-size: 10px; letter-spacing: .5px; text-align: center; }
+  .item-rail { position: absolute; right: 6px; bottom: 10px; z-index: 5; display: flex; flex-direction: column; gap: 8px; }
+  .rail-btn {
+    position: relative; width: 42px; height: 42px; border-radius: 50%;
+    background: rgba(26, 31, 53, .72); color: var(--text); border: 1px solid var(--line);
+    font-size: 18px; line-height: 1; cursor: pointer; touch-action: manipulation; opacity: .8;
+  }
+  .rail-btn:active { opacity: 1; }
+  .rail-badge {
+    position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 3px;
+    border-radius: 9px; background: var(--accent); color: #06281f;
+    font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+  }
 </style>
 </head>
 <body>
@@ -101,6 +126,10 @@
   <div class="stat"><span class="lbl">LVL</span><span class="val" id="level">1</span></div>
   <canvas id="next" width="150" height="34"></canvas>
   <button id="assistBtn" class="pill" title="Assist stack: AUTO placement + SLIDE tuck-ins. A = AUTO alone, V = SLIDE alone">ASSIST</button>
+  <!-- items v2: always-visible wallet chip (owner bug report 2026-12-06). A plain
+  read-out next to ASSIST - the score-pill sheet path is unchanged. Icon-sized at
+  <=430px so the header keeps fitting with zero scroll. -->
+  <span id="walletChip" class="wallet-chip" title="Earned points (wallet)">◆ 0</span>
 </header>
 <main>
   <div class="boardwrap">
@@ -121,7 +150,18 @@
           <span id="loCutterLbl">CUTTER 0/1</span>
           <button id="loCutterBuy" class="secondary">BUY</button>
         </div>
+        <!-- items v2: persistence warning - shown ONLY when the guarded storage
+        paths actually throw; never claim persistence the device cannot do -->
+        <span id="walletWarnOv" class="wallet-warn hidden">wallet not persisted on this device</span>
       </div>
+    </div>
+    <!-- items v2: floating rail buttons (owner bug report 2026-12-06). Separate
+    DOM elements ABOVE the canvas: their touches never reach the board gesture
+    listeners. Stock > 0 -> useItem with a smart default cursor; stock 0 -> the
+    item sheet (buy path) opens instead. -->
+    <div id="itemRail" class="item-rail">
+      <button id="railBomb" class="rail-btn" aria-label="Bomb">&#128163;<span id="railBombCount" class="rail-badge">0</span></button>
+      <button id="railCutter" class="rail-btn" aria-label="Cutter">&#9986;<span id="railCutterCount" class="rail-badge">0</span></button>
     </div>
   </div>
 </main>
@@ -145,6 +185,7 @@
     <span id="sheetCutterLbl">CUTTER 0</span>
     <button id="sheetCutterUse" class="pill">USE</button>
   </div>
+  <span id="walletWarnSheet" class="wallet-warn hidden">wallet not persisted on this device</span>
   <div class="sheet-hint">Steer: arrows &middot; Confirm: tap board / Space / X &middot; Cancel: Z / Esc</div>
 </div>
 <script>
@@ -1973,9 +2014,12 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // - defaults keep the v1 tuning values, so hoard-vs-spend stays a real choice.
   // Effects are BOARD-STATE ONLY (G1): removals never score and never move the
   // combo/b2b/tspin counters. After a removal the touched columns compact
-  // (gravity) - that is the ONLY way a removal can complete a line: bomb-
-  // completed rows are NEVER auto-cleared; a cutter-completed row runs the
-  // normal startClear/finishClear path and scores through it. Target mode is
+  // (gravity). OWNER DECISION 2026-12-06 (phone playtest, items v2): the cutter
+  // removes the ENTIRE horizontal line (not the v1 4-cell segment); because a
+  // full-row cut empties the row and its compaction can never complete a line
+  // (a full row above the cut would already have cleared), the v1
+  // "cutter-completed row scores through finishClear" branch is REMOVED - no
+  // removal path scores anymore, for either item. Target mode is
   // player-only (G2): AUTO/assist never consumes or triggers items, and
   // gravity freezes while the cursor is up (documented v1 choice).
   // Telegraphing is mandatory (G3-style): entering target mode draws the teal
@@ -1997,15 +2041,30 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   let stockB = 0, stockC = 0;     // this run's inventory (hard caps)
   let itemTarget = null;          // null | "bomb" | "cutter"
   let itemCursor = null;          // {x, y} while in target mode
+  // items v2 (owner bug report 2026-12-06): persistence honesty. The flag flips
+  // false whenever a guarded storage path throws and true only after a SUCCESSFUL
+  // save - the warning lines ("wallet not persisted on this device") are shown
+  // from it, so the UI never claims persistence the device cannot do. The robust
+  // fix is the backend ledger (roadmap); until then this warning is the truth.
+  let walletPersistOk = true;
+  // compact formatting for the header chip: >=10000 -> "12.4k" / "10k"
+  function fmtPts(n) {
+    if (n < 10000) return String(n);
+    const s = Math.round((n / 1000) * 10) / 10;
+    return (s % 1 === 0 ? s.toFixed(0) : s.toFixed(1)) + "k";
+  }
   function walletLoad() {
     try {
       const v = localStorage.getItem(WALLET_KEY);
       const n = Number(v);
       return isFinite(n) && n > 0 ? Math.floor(n) : 0;
-    } catch (e) { return 0; } // guarded: private mode / quota / throwing stub
+    } catch (e) { walletPersistOk = false; return 0; } // guarded: private mode / quota / throwing stub
   }
   function walletSave() {
-    try { localStorage.setItem(WALLET_KEY, String(walletPts)); } catch (e) { /* guarded: in-memory value still rules */ }
+    try {
+      localStorage.setItem(WALLET_KEY, String(walletPts));
+      walletPersistOk = true; // a successful save IS the persistence proof
+    } catch (e) { walletPersistOk = false; /* guarded: in-memory value still rules */ }
   }
   function walletEarn(sc) {
     const n = Math.floor(Number(sc));
@@ -2029,6 +2088,31 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     updateItemUI();
     return true;
   }
+  // smart default targets (OWNER DECISION 2026-12-06): the cutter row defaults to
+  // the BOTTOM-MOST holey row (>=1 empty cell) that is NOT among the top 2 rows;
+  // if no holey row qualifies, the bottom-most OCCUPIED row; else row ROWS-1.
+  // The bomb cursor defaults to the bottom-most holey row's FIRST EMPTY cell;
+  // the v1 default ({x:4, y:ROWS-1}) is the fallback on a completely full board.
+  function bottomHoleyRow() {
+    for (let y = ROWS - 1; y >= 2; y--) if (grid[y].some(v => !v)) return y;
+    return -1;
+  }
+  function itemDefaultCursor(kind) {
+    if (kind === "cutter") {
+      let y = bottomHoleyRow();
+      if (y < 0) {
+        for (let yy = ROWS - 1; yy >= 0; yy--) if (grid[yy].some(v => v)) { y = yy; break; }
+      }
+      if (y < 0) y = ROWS - 1;
+      return { x: 0, y };
+    }
+    const bh = bottomHoleyRow();
+    if (bh >= 0) {
+      const x = grid[bh].findIndex(v => !v);
+      if (x >= 0) return { x, y: bh };
+    }
+    return { x: 4, y: ROWS - 1 }; // v1 default fallback
+  }
   function useItem(kind) {
     if (itemTarget) return false;
     if (!running || paused || gameOver || anim || pendingLock) return false; // a calm moment only
@@ -2036,12 +2120,15 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (have <= 0) return false;
     if (kind === "bomb") stockB--; else stockC--; // stock leaves on entry; cancel restores it
     itemTarget = kind;
-    itemCursor = { x: kind === "cutter" ? 3 : 4, y: ROWS - 1 };
+    itemCursor = itemDefaultCursor(kind); // smart default: the player can still steer the row
     updateItemUI();
     return true;
   }
   function itemCursorClamp(x, y, kind) {
-    const kx = kind === "cutter" ? COLS - 4 : COLS - 1; // the cutter segment always fits on the board
+    // items v2: the cutter is a full-row cut (owner decision 2026-12-06), so its
+    // cursor no longer needs the v1 COLS-4 segment headroom - both kinds clamp
+    // to the full board; the cutter's ROW is what matters (y).
+    const kx = COLS - 1;
     return {
       x: Math.min(Math.max(0, Math.trunc(x) || 0), kx),
       y: Math.min(Math.max(0, Math.trunc(y) || 0), ROWS - 1),
@@ -2078,10 +2165,9 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
           if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS) out.push({ x: nx, y: ny });
         }
     } else {
-      for (let dx = 0; dx < 4; dx++) {
-        const nx = x + dx;
-        if (nx >= 0 && nx < COLS) out.push({ x: nx, y });
-      }
+      // OWNER DECISION 2026-12-06 (disclosed rewrite of the v1 4-cell segment):
+      // the cutter telegraphs and removes the ENTIRE horizontal line.
+      for (let nx = 0; nx < COLS; nx++) out.push({ x: nx, y });
     }
     return out;
   }
@@ -2104,10 +2190,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     }
   }
   // removal effect: board-state only. Removed cells never score (G1) and never
-  // move combo/b2b/tspin counters; the touched columns compact afterwards;
-  // ONLY the cutter checks for lines the compaction completed (a bomb-completed
-  // row is never auto-cleared). The frozen piece is lifted to the first
-  // non-colliding height after compaction - an item never tops out its owner.
+  // move combo/b2b/tspin counters; the touched columns compact afterwards.
+  // OWNER DECISION 2026-12-06: the v1 "cutter-completed row scores through
+  // startClear/finishClear" branch is REMOVED - a full-row cut empties the row
+  // and its compaction can never complete a line, so NO removal path scores
+  // anymore (the scenario-51 checks were re-pinned to these semantics). The
+  // frozen piece is lifted to the first non-colliding height after compaction -
+  // an item never tops out its owner.
   function applyItemEffect(kind) {
     const removed = [];
     const cols = new Set();
@@ -2129,15 +2218,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       while (collide(cur) && guard++ < ROWS * 2) cur.y--;
       bestDirty = true;
     }
-    if (kind === "cutter") {
-      const full = [];
-      for (let y = 0; y < ROWS; y++) if (grid[y].every(v => v)) full.push(y);
-      if (full.length) {
-        fireHaptic(full.length === 4 ? "tetris" : "clear");
-        if (!autoMode) comboStreak++; // a cutter clear behaves like a clearing lock
-        startClear(full, false); // scores normally through finishClear
-      }
-    }
+    // (v2: the cutter's startClear/finishClear scoring branch used to live here
+    // and is removed per the owner decision above - removals NEVER score.)
   }
   function confirmItemTarget() {
     if (!itemTarget) return false;
@@ -2159,6 +2241,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   const loWalletEl = document.getElementById("loWallet");
   const loBombLblEl = document.getElementById("loBombLbl");
   const loCutterLblEl = document.getElementById("loCutterLbl");
+  // items v2 (owner bug report 2026-12-06): header chip, persistence warnings,
+  // rail badges - every lookup guarded like the rest of the item UI
+  const walletChipEl = document.getElementById("walletChip");
+  const walletWarnOvEl = document.getElementById("walletWarnOv");
+  const walletWarnSheetEl = document.getElementById("walletWarnSheet");
+  const railBombCountEl = document.getElementById("railBombCount");
+  const railCutterCountEl = document.getElementById("railCutterCount");
   function updateItemUI() {
     if (sheetWalletEl) sheetWalletEl.textContent = "WALLET " + walletPts;
     if (sheetBombLblEl) sheetBombLblEl.textContent = "BOMB " + stockB;
@@ -2166,6 +2255,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (loWalletEl) loWalletEl.textContent = "WALLET " + walletPts;
     if (loBombLblEl) loBombLblEl.textContent = "BOMB " + loadoutB + "/" + ITEM_CAP.bomb + " · " + ITEM_COST.bomb;
     if (loCutterLblEl) loCutterLblEl.textContent = "CUTTER " + loadoutC + "/" + ITEM_CAP.cutter + " · " + ITEM_COST.cutter;
+    // chip + badges track earn/buy/spend through this ONE update path
+    if (walletChipEl) walletChipEl.textContent = "◆ " + fmtPts(walletPts);
+    if (railBombCountEl) railBombCountEl.textContent = String(stockB);
+    if (railCutterCountEl) railCutterCountEl.textContent = String(stockC);
+    // persistence warning: visible ONLY while the guarded storage state is bad
+    if (walletWarnOvEl) walletWarnOvEl.classList.toggle("hidden", walletPersistOk);
+    if (walletWarnSheetEl) walletWarnSheetEl.classList.toggle("hidden", walletPersistOk);
   }
   function toggleItemSheet() {
     if (!itemSheetEl) return;
@@ -2198,6 +2294,23 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   if (loBombBuyEl) loBombBuyEl.addEventListener("click", () => buy("bomb", 1));
   const loCutterBuyEl = document.getElementById("loCutterBuy");
   if (loCutterBuyEl) loCutterBuyEl.addEventListener("click", () => buy("cutter", 1));
+  // ---- items v2: floating rail buttons over the board (owner bug report
+  // 2026-12-06). Separate DOM elements above the canvas: their touches never
+  // reach the board gesture listeners. Stock > 0 -> useItem(kind) with the smart
+  // default cursor; stock 0 -> open the item sheet (buy path). The score-pill
+  // sheet path and the overlay loadout path stay unchanged.
+  const railBombEl = document.getElementById("railBomb");
+  const railCutterEl = document.getElementById("railCutter");
+  function railTap(kind) {
+    const have = kind === "bomb" ? stockB : stockC;
+    if (have <= 0) {
+      if (itemSheetEl) { updateItemUI(); itemSheetEl.classList.remove("hidden"); }
+      return;
+    }
+    if (useItem(kind)) { hideItemSheet(); draw(); }
+  }
+  if (railBombEl) railBombEl.addEventListener("click", () => railTap("bomb"));
+  if (railCutterEl) railCutterEl.addEventListener("click", () => railTap("cutter"));
 
   grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
   cur = null; bag = []; queue = [];
@@ -2312,9 +2425,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     confirmItem: confirmItemTarget,
     cancelItem: cancelItemTarget,
     setWallet: (n) => { walletPts = Math.max(0, Math.floor(Number(n)) || 0); walletSave(); updateItemUI(); },
+    // items v2 test pins: walletEarn (the run-end earn path) exposed so chip
+    // scenarios can assert the earn update without playing a whole run
+    walletEarn,
     itemDbg: () => ({ wallet: walletPts, loadout: { bomb: loadoutB, cutter: loadoutC },
       stock: { bomb: stockB, cutter: stockC }, targetMode: itemTarget,
-      cursor: itemCursor ? { x: itemCursor.x, y: itemCursor.y } : null }),
+      cursor: itemCursor ? { x: itemCursor.x, y: itemCursor.y } : null,
+      persisted: walletPersistOk }),
     // round-2: snapshot of fx firing counters (zeroed by fxReset on start, incremented
     // only inside FX-gated hooks) so the suite can prove hooks fire and gating works
     fxDbg };
