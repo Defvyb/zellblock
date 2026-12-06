@@ -327,6 +327,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // from the wallet (the funds gate is unchanged).
     priceScoreStep: 10000, // run-score points per price step
     priceStepMult: 0.5,    // +50% of the base price per step
+    // LIVE EARN (owner 2026-12-06: «во время игры я не зарабатываю монеты»):
+    // the wallet is paid point-by-point through the ONE sync chokepoint
+    // (syncWalletEarn). earnMult scales the earn rate against scored points and
+    // is applied ONLY in the sync layer - never inside walletEarn (the test hook
+    // stays 1:1). Default 1.0 keeps wallet==score parity; bounds cap at 1.0 so
+    // the tuner can only make earning HARDER, never mint points out of nothing.
+    earnMult: 1.0,
   });
   // Declared perturbation bounds: the tuner (tune.js) stays inside these; the
   // registry itself only declares them, it never enforces them at runtime.
@@ -338,6 +345,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     itemBombCost: [500, 5000], itemCutterCost: [1000, 10000],
     itemBombCap: [1, 5], itemCutterCap: [1, 3],
     priceScoreStep: [1000, 100000], priceStepMult: [0, 2],
+    earnMult: [0.25, 1.0],
   });
   // Live state: session-scoped overrides for tests/sims. Production never
   // writes here: defaults === KNOBS until __tetris.tune() says otherwise.
@@ -1239,7 +1247,8 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     }
     // Sprint goal check on the game clock: crossing the goal ends the run with
     // time + local best on the finish overlay. Runs AFTER this clear's points
-    // land so the wallet earns the run's FINAL score (ITEMS V1 walletEarn).
+    // land so finishSprint's final LIVE-EARN sync sees the run's FINAL score
+    // (the old end-of-run walletEarn(score) lump is removed; sync is idempotent).
     if (sprintMode && !sprintDone && lines >= sprintGoal) finishSprint();
     const nl = Math.floor(lines / SCORE.levelLines) + 1;
     if (nl > level) {
@@ -1407,6 +1416,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   }
 
   function updateHud() {
+    // LIVE EARN: the ONE sync chokepoint - every score-change path (clear/
+    // combo/PC, soft drop, hard drop) ends in updateHud, so the wallet chip
+    // grows point-by-point DURING the run. Idempotent on unchanged score.
+    syncWalletEarn();
     document.getElementById("score").textContent = score;
     document.getElementById("level").textContent = level;
     // live rail price tags track the run score through the ONE price source
@@ -2186,10 +2199,14 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     sprintFinalMs = performance.now() - sprintT0;
     bestSprintSave(sprintFinalMs);
     running = false; // drop the rAF chain like endGame, but without the top-out bookends
-    // ITEMS V1: a finished sprint earns its final score into the wallet too
+    // ITEMS V1 / LIVE EARN: a finished sprint is paid through the ONE sync path
+    // like every other mode - the final sync pays any still-unpaid score delta
+    // (idempotent, exactly-once). The old end-of-run lump walletEarn(score) is
+    // REMOVED: those points were already earned live, a lump would double-pay.
     itemTarget = null; itemCursor = null; hideItemSheet();
     stockB = 0; stockC = 0;
-    walletEarn(score);
+    syncWalletEarn();
+    walletFlushSave(); // forced save at run end (throttled cadence mid-run)
     const best = bestSprintLoad();
     ovTitle.textContent = t("ov.sprintComplete");
     if (ovInfo) {
@@ -2205,6 +2222,9 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     bag = []; queue = [];
     for (let i = 0; i < 3; i++) queue.push(takeFromBag());
     score = 0; lines = 0; level = 1; dropInterval = knob("dropStart"); dropTimer = 0;
+    // LIVE EARN: fresh exactly-once ledger for this run (declared in the wallet
+    // section; start() only ever runs after module init, so the bindings are live)
+    walletPaidThisRun = 0; walletEarnCarry = 0;
     holdType = null; canHold = true; anim = null; pendingLock = null;
     gameOver = false; paused = false;
     comboStreak = 0; b2bStreak = 0; tspinCount = 0; pcCount = 0; rotFlag = false;
@@ -2244,11 +2264,14 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   }
   function endGame() {
     gameOver = true; running = false;
-    // ITEMS V1: the run's final score earns wallet points ONCE at run end;
-    // leftover stock and any target mode do not carry past the run
+    // ITEMS V1 / LIVE EARN: the run's points were earned LIVE through the sync
+    // chokepoint; the final sync here pays any still-unpaid delta and is
+    // idempotent (a leftover lump walletEarn(score) is REMOVED - double-pay).
+    // Leftover stock and any target mode do not carry past the run.
     itemTarget = null; itemCursor = null; hideItemSheet();
     stockB = 0; stockC = 0;
-    walletEarn(score);
+    syncWalletEarn();
+    walletFlushSave(); // forced save at run end (throttled cadence mid-run)
     fireHaptic("gameOver"); // notificationOccurred('warning'); guarded, never per-move
     if (FX) {
       fx.overAt = performance.now();
@@ -2546,12 +2569,60 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       walletPersistOk = true; // a successful save IS the persistence proof
     } catch (e) { walletPersistOk = false; /* guarded: in-memory value still rules */ }
   }
+  // ---- LIVE EARN (owner 2026-12-06: «во время игры я не зарабатываю монеты
+  // надо продумать баланс»). The chip moves DURING the run: earn hooks fire at
+  // score deltas through ONE chokepoint, syncWalletEarn() (called from
+  // updateHud - every score change path goes through it - plus a final idempotent
+  // sync at the top of endGame/finishSprint). Exactly-once ledger:
+  // walletPaidThisRun counts the score points already paid; every sync pays
+  // floor(delta * earnMult) with a fractional carry, so every scored point
+  // enters the wallet exactly once by construction and the end-of-run lumps are
+  // GONE (removed from endGame/finishSprint - a leftover lump would double-pay).
+  // AUTO parity: sync is mode-agnostic (wallet never touches score/lines/
+  // leaderboards - G1 and the separated boards untouched).
+  let walletPaidThisRun = 0; // score points of THIS run already fed to the wallet
+  let walletEarnCarry = 0;   // fractional earnMult<1 remainder carried between syncs
+  function walletEarnAdd(n) { walletPts += n; updateItemUI(); }
+  // test hook, STAYS 1:1 (scenario 49/56, playtest P2 depend on it): pays the
+  // given amount directly, immediately - NOT routed through the earnMult layer.
   function walletEarn(sc) {
     const n = Math.floor(Number(sc));
     if (!isFinite(n) || n <= 0) return;
-    walletPts += n;
+    walletEarnAdd(n);
+    walletFlushSave();
+  }
+  function syncWalletEarn() {
+    const delta = score - walletPaidThisRun;
+    if (delta <= 0) return; // idempotent: nothing new scored since the last sync
+    walletPaidThisRun = score;
+    const m = Number(knob("earnMult"));
+    const raw = delta * (isFinite(m) && m >= 0 ? m : 1) + walletEarnCarry;
+    const pay = Math.floor(raw);
+    walletEarnCarry = raw - pay;
+    if (pay > 0) { walletEarnAdd(pay); walletSaveThrottled(); }
+  }
+  // Throttled persistence: the chip may move on every clear, but the
+  // localStorage write runs on a ~2s cadence (no quota thrash). End of run and
+  // page hide FORCE a flush; the guarded walletSave/walletPersistOk pattern is
+  // untouched (a throwing save still just flips the warning flag).
+  const WALLET_SAVE_CADENCE_MS = 2000;
+  let walletSaveDirty = false;
+  let walletSaveAt = 0;
+  function walletSaveThrottled() {
+    walletSaveDirty = true;
+    if (performance.now() - walletSaveAt >= WALLET_SAVE_CADENCE_MS) walletFlushSave();
+  }
+  function walletFlushSave() {
+    walletSaveDirty = false;
+    walletSaveAt = performance.now();
     walletSave();
-    updateItemUI();
+  }
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    // forced flush when the tab/app goes to the background: the last deltas of a
+    // run must never wait for the cadence window
+    const walletForceFlush = () => { if (walletSaveDirty && document.visibilityState === "hidden") walletFlushSave(); };
+    document.addEventListener("visibilitychange", walletForceFlush);
+    window.addEventListener("pagehide", () => { if (walletSaveDirty) walletFlushSave(); });
   }
   function buy(kind, n) {
     if (kind !== "bomb" && kind !== "cutter") return false;
@@ -3118,8 +3189,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     confirmItem: confirmItemTarget,
     cancelItem: cancelItemTarget,
     setWallet: (n) => { walletPts = Math.max(0, Math.floor(Number(n)) || 0); walletSave(); updateItemUI(); },
-    // items v2 test pins: walletEarn (the run-end earn path) exposed so chip
-    // scenarios can assert the earn update without playing a whole run
+    // items v2 test pins: walletEarn (the direct 1:1 earn hook, NOT routed
+    // through earnMult) exposed so chip scenarios can assert the earn update
+    // without playing a whole run; live earn itself flows through syncWalletEarn
+    // (the updateHud chokepoint), which no lump at run end duplicates
     walletEarn,
     itemDbg: () => ({ wallet: walletPts, loadout: { bomb: loadoutB, cutter: loadoutC },
       stock: { bomb: stockB, cutter: stockC }, targetMode: itemTarget,
