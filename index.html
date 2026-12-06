@@ -139,6 +139,12 @@
     border-radius: 9px; background: var(--accent); color: #06281f;
     font-size: 10px; font-weight: 700; display: flex; align-items: center; justify-content: center;
   }
+  /* stock-tick pop (items juice): the cost of a shot lands on the tapped button -
+  a one-shot scale pop on the badge. TRANSFORM-ONLY (zero-scroll invariant: an
+  absolutely-positioned badge scaling cannot shift layout). Reduced-motion users
+  never see it: the FX scalar that rule forces to 0 gates the class from JS. */
+  @keyframes badge-bump { from { transform: scale(1.25); } to { transform: scale(1); } }
+  .rail-badge.bump { animation: badge-bump 150ms ease-out; }
 </style>
 </head>
 <body>
@@ -363,9 +369,13 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     // written only by the fx hooks below and read only by draw(). No logic reads them.
     dbg: { lock: 0, shake: 0, popup: 0, debris: 0, punch: 0, boot: 0, collapse: 0,
       zoomPunch: 0, wave: 0, burn: 0, comboRing: 0, comboHex: 0, palette: 0,
-      danger: 0, cabinet: 0, wobble: 0 },
+      danger: 0, cabinet: 0, wobble: 0,
+      // items-juice wave (2026-12-06): one counter per item-feedback effect, so
+      // the suite can assert each moment fired (FX=1) and that FX=0 stays silent
+      arm: 0, bombFlash: 0, bombWave: 0, shatter: 0, slice: 0, sliver: 0,
+      massShake: 0, settleWobble: 0, refuse: 0, badgeBump: 0 },
     slamFxAt: 0,                                   // tetris slam: board punch t0
-    debris: Array.from({ length: 24 }, () => ({ x: 0, y: 0, vx: 0, vy: 0, t0: 0, c: "#ffffff" })),
+    debris: Array.from({ length: 24 }, () => ({ x: 0, y: 0, vx: 0, vy: 0, t0: 0, c: "#ffffff", sliver: false })),
     bootAt: 0, overAt: 0,                          // CRT power-on / collapse bookends
     zoomAmp: 0, lockXl: 0, lockXr: 0, lockYb: 0, lockC: "#ffffff", lockX0: 0, // lock footprint + zoom punch
     wave: { t0: 0, x: 0, yb: 0, xl: 0, xr: 0, onHard: false }, waveOn: false, // hard-drop shockwave (single slot)
@@ -373,6 +383,14 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     hueFrom: 137, hueTo: 137, curHue: 137, palT0: 0, // level-driven palette shift
     dangerOn: false, dangerLevel: 0, dangerLastT: 0, // breathing vignette state
     wobAmp: new Float32Array(COLS), wobT0: new Float32Array(COLS), wobOff: new Float32Array(COLS), // impact-column inertia
+    // ---- items-juice wave (2026-12-06): one preallocated slot per item-feedback
+    // effect. All FX-gated at the write site, all read ONLY by draw() (plus the
+    // badgeBump DOM counter); no logic ever reads them. t0 === 0 means idle.
+    armAt: 0,                                     // target-mode arm-charge pulse t0 (160ms single cycle)
+    bombFx: { t0: 0, x0: 0, y0: 0, x1: 0, y1: 0 }, // detonator core flash: footprint bbox (grid coords, inclusive)
+    bombWave: { t0: 0, x: 0, y: 0 },              // crater shockwave ring (pixel epicenter; own slot, never contends with fx.wave)
+    cutFx: { t0: 0, y: 0 },                       // cutter blade line: the confirmed row only
+    refuseFx: { t0: 0, kind: "bomb", x: 0, y: 0 }, // deny flicker at the refused would-be footprint
   };
   // firing counters snapshot for the smoke suite (proves hooks fire under FX and gate to zero at FX=0)
   function fxDbg() { return Object.assign({}, fx.dbg); }
@@ -383,6 +401,24 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (!FX) return;
     fx.shakeAmp = amp * FX; fx.shakeT0 = performance.now(); fx.shakeDur = dur;
     fx.dbg.shake++;
+  }
+  // items-juice (RailBadgeStockTick): a stock DECREMENT during a live run is the
+  // cost of a shot - pop the rail badge once with a transform-only CSS scale
+  // (150ms keyframe). Gated by the same FX scalar that prefers-reduced-motion
+  // forces to 0 (L~351 pattern); a timer removes the class so a missing
+  // animationend can never wedge it. No canvas, no layout impact (zero-scroll).
+  function badgeBump(el) {
+    if (!FX || !el || !el.classList) return;
+    el.classList.remove("bump");
+    void el.offsetWidth; // reflow read: re-trigger the keyframe on back-to-back shots
+    el.classList.add("bump");
+    fx.dbg.badgeBump++;
+    const t0 = performance.now();
+    const step = () => {
+      if (performance.now() - t0 >= 180) el.classList.remove("bump");
+      else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
   }
   function fxPopupAdd(x, y, text) {
     if (!FX) return; // FX=0 draws exactly the pre-fx game: no slot writes at all
@@ -419,7 +455,9 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     fx.hueFrom = fx.hueTo = fx.curHue = (1 * 137) % 360; fx.palT0 = 0;
     fx.dangerOn = false; fx.dangerLevel = 0; fx.dangerLastT = 0;
     fx.wobAmp.fill(0); fx.wobT0.fill(0); fx.wobOff.fill(0);
-    for (const d of fx.debris) d.t0 = 0;
+    for (const d of fx.debris) { d.t0 = 0; d.sliver = false; }
+    // items-juice slots: every one is wall-clock-tied and self-expiring anyway
+    fx.armAt = 0; fx.bombFx.t0 = 0; fx.bombWave.t0 = 0; fx.cutFx.t0 = 0; fx.refuseFx.t0 = 0;
     for (const c of fx.lockCells) c.t0 = 0;
     for (const k in fx.dbg) fx.dbg[k] = 0;
   }
@@ -1539,7 +1577,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       }
     }
     // tetris slam debris: closed-form ballistic motion (gravity 500 px/s^2),
-    // 2px rects, alpha 0.7->0 over 450ms; pool recycles, never grows
+    // 2px rects, alpha 0.7->0 over 450ms; pool recycles, never grows.
+    // items-juice: the sliver flag switches the same loop to thin horizontal
+    // shards (~0.9 cell wide x 0.35 cell tall) for cutter debris - one family,
+    // two reads (sliced vs smashed). No per-frame allocs, no shadowBlur.
     if (FX) {
       for (const d of fx.debris) {
         if (!d.t0) continue;
@@ -1548,9 +1589,68 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
         const ts = t / 1000, q = t / 450;
         bctx.globalAlpha = 0.7 * (1 - q) * FX;
         bctx.fillStyle = d.c;
-        bctx.fillRect(d.x + d.vx * ts - 1, d.y + d.vy * ts + 250 * ts * ts - 1, 2, 2);
+        if (d.sliver) {
+          bctx.fillRect(d.x + d.vx * ts - CELL * 0.45, d.y + d.vy * ts + 250 * ts * ts - CELL * 0.175, CELL * 0.9, CELL * 0.35);
+        } else {
+          bctx.fillRect(d.x + d.vx * ts - 1, d.y + d.vy * ts + 250 * ts * ts - 1, 2, 2);
+        }
       }
       bctx.globalAlpha = 1;
+    }
+    // items-juice: DetonatorCoreFlash - the bomb confirm strobes the EXACT
+    // previewed footprint white-hot (30ms ramp to ~0.5 alpha, ~180ms decay; the
+    // clear-flash single-cycle ramp/decay pattern). The bbox was captured from
+    // itemPreviewCells() at confirm time: one fillRect per stored cell, no
+    // re-query, no per-frame allocs. A detonator frame BEFORE the debris.
+    if (FX && fx.bombFx.t0) {
+      const t = tNow - fx.bombFx.t0;
+      if (t < 0 || t >= 210) fx.bombFx.t0 = 0;
+      else {
+        const a = (t < 30 ? 0.5 * (t / 30) : 0.5 * (1 - (t - 30) / 180)) * FX;
+        bctx.globalAlpha = a;
+        bctx.fillStyle = "#ffffff";
+        for (let gy = fx.bombFx.y0; gy <= fx.bombFx.y1; gy++)
+          for (let gx = fx.bombFx.x0; gx <= fx.bombFx.x1; gx++)
+            bctx.fillRect(gx * CELL + 1, gy * CELL + 1, CELL - 2, CELL - 2);
+        bctx.globalAlpha = 1;
+      }
+    }
+    // items-juice: CraterShockwave - expanding ring from the blast epicenter
+    // (radius 0 -> ~2.2 cells over 280ms, stroke 3 -> 1px, alpha 0.55 -> 0).
+    // Plain arc stroke, no shadowBlur; own slot, self-expiring, draw-side only.
+    if (FX && fx.bombWave.t0) {
+      const t = tNow - fx.bombWave.t0;
+      if (t < 0 || t >= 280) fx.bombWave.t0 = 0;
+      else {
+        const q = t / 280, e = 1 - Math.pow(1 - q, 3); // ease-out cubic (wave family)
+        bctx.globalAlpha = 0.55 * (1 - q) * FX;
+        bctx.strokeStyle = "#ffffff";
+        bctx.lineWidth = 3 - 2 * q;
+        bctx.beginPath();
+        bctx.arc(fx.bombWave.x, fx.bombWave.y, CELL * 2.2 * e, 0, Math.PI * 2);
+        bctx.stroke();
+        bctx.globalAlpha = 1;
+      }
+    }
+    // items-juice: SliceBeam - the cut row flashes one decisive horizontal blade
+    // line (3px -> 0.5px thick, alpha 0.9 -> 0 over 220ms) with tiny end-cap
+    // sparks at the board edges. Reads only the confirmed row y; accent color
+    // from themeState (the shipped juice family). Cheapest possible primitive.
+    if (FX && fx.cutFx.t0) {
+      const t = tNow - fx.cutFx.t0;
+      if (t < 0 || t >= 220) fx.cutFx.t0 = 0;
+      else {
+        const q = t / 220;
+        const h = 3 - 2.5 * q;
+        const yMid = fx.cutFx.y * CELL + CELL / 2;
+        bctx.globalAlpha = 0.9 * (1 - q) * FX;
+        bctx.fillStyle = themeState.accent;
+        bctx.fillRect(0, yMid - h / 2, COLS * CELL, h);
+        const s = 3 + 3 * q; // end-cap sparks grow as the blade fades
+        bctx.fillRect(0, yMid - s / 2, s, s);
+        bctx.fillRect(COLS * CELL - s, yMid - s / 2, s, s);
+        bctx.globalAlpha = 1;
+      }
     }
     // landing dust: two short stroke arcs expanding 1 CELL outward from the impact
     // row's piece edges over 130ms, alpha 0.25 -> 0 (fires even when the rows clear)
@@ -1646,14 +1746,57 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0); // cancel any shake/punch offset
       const cells = itemPreviewCells();
       if (cells.length) {
+        // ArmChargeIn (single entry cycle, 160ms): the band eases 0 -> peak
+        // accentBand alpha while the outline draws in at scale 1.05 -> 1.0
+        // (the spawn-pop save/transform/restore family). FX=0 keeps ease=1:
+        // today's static band, byte-identical draw calls.
+        let armE = 1;
+        if (FX && fx.armAt) {
+          const at = tNow - fx.armAt;
+          if (at < 0 || at >= 160) fx.armAt = 0;
+          else { const q = at / 160; armE = 1 - (1 - q) * (1 - q) * (1 - q); } // easeOutCubic
+        }
+        bctx.globalAlpha = armE;
         bctx.fillStyle = themeState.accentBand;
         for (const c of cells) bctx.fillRect(c.x * CELL, c.y * CELL, CELL, CELL - 1);
+        bctx.globalAlpha = 1;
         const xs = cells.map(c => c.x), ys = cells.map(c => c.y);
         const xl = Math.min.apply(null, xs), xh = Math.max.apply(null, xs);
         const yl = Math.min.apply(null, ys), yh = Math.max.apply(null, ys);
         bctx.strokeStyle = themeState.accent;
         bctx.lineWidth = 2;
-        bctx.strokeRect(xl * CELL + 1, yl * CELL + 1, (xh - xl + 1) * CELL - 2, (yh - yl + 1) * CELL - 2);
+        const rx = xl * CELL + 1, ry = yl * CELL + 1;
+        const rw = (xh - xl + 1) * CELL - 2, rh = (yh - yl + 1) * CELL - 2;
+        if (armE !== 1) {
+          const ocx = rx + rw / 2, ocy = ry + rh / 2, os = 1.05 - 0.05 * armE;
+          bctx.save();
+          bctx.translate(ocx, ocy); bctx.scale(os, os); bctx.translate(-ocx, -ocy);
+          bctx.strokeRect(rx, ry, rw, rh);
+          bctx.restore();
+        } else bctx.strokeRect(rx, ry, rw, rh);
+      }
+    }
+    // RefuseNudge flicker: the board answers a refusal (empty-board tap) with a
+    // single-cycle deny-red band at the default-cursor would-be footprint,
+    // alpha 0.35 -> 0 over 250ms. Fixed constant color (not themed), draw-side
+    // only, self-expiring; FX=0 never writes the slot so nothing draws.
+    if (FX && fx.refuseFx.t0) {
+      const rt = tNow - fx.refuseFx.t0;
+      if (rt < 0 || rt >= 250) fx.refuseFx.t0 = 0;
+      else {
+        bctx.globalAlpha = 0.35 * (1 - rt / 250) * FX;
+        bctx.fillStyle = "#ff5470";
+        if (fx.refuseFx.kind === "bomb") {
+          for (let dy = -1; dy <= 1; dy++)
+            for (let dx = -1; dx <= 1; dx++) {
+              const nx = fx.refuseFx.x + dx, ny = fx.refuseFx.y + dy;
+              if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS)
+                bctx.fillRect(nx * CELL, ny * CELL, CELL, CELL - 1);
+            }
+        } else {
+          for (let nx = 0; nx < COLS; nx++) bctx.fillRect(nx * CELL, fx.refuseFx.y * CELL, CELL, CELL - 1);
+        }
+        bctx.globalAlpha = 1;
       }
     }
     if (anim) {
@@ -2438,14 +2581,28 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // USEFUL cut ("дырявую... закрытую полость... или самую нижнюю").
   function denyFlash(kind) {
     const el = kind === "bomb" ? railBombEl : railCutterEl;
-    if (!el || !el.classList) return;
-    el.classList.add("deny");
-    const t0 = performance.now();
-    const step = () => {
-      if (performance.now() - t0 >= 350) el.classList.remove("deny");
-      else requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
+    if (el && el.classList) {
+      el.classList.add("deny");
+      const t0 = performance.now();
+      const step = () => {
+        if (performance.now() - t0 >= 350) el.classList.remove("deny");
+        else requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }
+    // items-juice (RefuseNudge): the BOARD answers a refusal too - a 0.6px 90ms
+    // micro-shake plus a single-cycle deny-red flicker (#ff5470, alpha 0.35->0,
+    // 250ms) at the default-cursor would-be footprint. FX-gated; the DOM .deny
+    // ring above is unchanged (header/touch-bar frozen). Fixed constant color,
+    // deliberately not themed - deny-red must read the same in every theme.
+    if (FX) {
+      fxShake(0.6, 90);
+      const dc = itemDefaultCursor(kind); // would-be footprint: the refusal path's own default
+      fx.refuseFx.t0 = performance.now();
+      fx.refuseFx.kind = kind;
+      fx.refuseFx.x = dc.x; fx.refuseFx.y = dc.y;
+      fx.dbg.refuse++;
+    }
   }
   function useItem(kind) {
     if (itemTarget) return false;
@@ -2456,6 +2613,12 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (kind === "bomb") stockB--; else stockC--; // stock leaves on entry; cancel restores it
     itemTarget = kind;
     itemCursor = itemDefaultCursor(kind); // smart default: the player can still steer the row
+    // items-juice (ArmChargeIn): entering target mode ARMS the item with one
+    // charge pulse - the telegraph band eases 0->peak alpha and the outline draws
+    // in at scale 1.05->1.0 over 160ms (single entry cycle, no ambient pulse).
+    // The cell set still comes from itemPreviewCells() (G3 untouched); FX=0 draws
+    // today's static band.
+    if (FX) { fx.armAt = performance.now(); fx.dbg.arm++; }
     updateItemUI();
     return true;
   }
@@ -2509,18 +2672,47 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // vanish fx: the debris pool is reused (existing fx style), velocities are
   // deterministic (fx never touches Math.random), and the whole hook is
   // FX-gated: FX=0 removes cells silently - no pool writes, no counters.
-  function fxItemBurst(removed) {
+  // ITEMS JUICE: kind picks the debris family. Bomb debris SHATTERS RADIALY from
+  // the footprint epicenter (epx/epy, grid coords), staggered ring by ring
+  // center-out (ring 0 at t0, each Chebyshev ring +40ms) - the crater reads as
+  // shattering outward. Cutter debris are thin sideways SLIVERS biased away from
+  // the row center - sliced, not smashed. Both read deterministic coord hashes
+  // only: the RNG stream stays untouched, fx=0 equivalence preserved. Same
+  // 24-slot pool, same draw loop (the sliver flag switches the draw proportions).
+  function fxItemBurst(removed, kind, epx, epy) {
     if (!FX) return;
     const t0 = performance.now();
+    const radial = kind === "bomb" && typeof epx === "number" && typeof epy === "number";
+    const sliced = kind === "cutter";
+    if (radial) fx.dbg.shatter++;
+    if (sliced) fx.dbg.sliver++;
+    const ecx = radial ? epx * CELL + CELL / 2 : 0, ecy = radial ? epy * CELL + CELL / 2 : 0;
     for (const rc of removed) {
       let slot = null;
       for (const d of fx.debris) if (!d.t0) { slot = d; break; }
       if (!slot) break; // pool exhausted: the removal still happened (logic never depends on fx)
       const px = rc.x * CELL + CELL / 2, py = rc.y * CELL + CELL / 2;
-      slot.x = px; slot.y = py; slot.t0 = t0;
-      slot.vx = ((rc.x * 53 + rc.y * 29) % 97) - 48;
-      slot.vy = -80 - ((rc.x * 31 + rc.y * 17) % 71);
-      slot.c = rc.c;
+      slot.x = px; slot.y = py; slot.c = rc.c;
+      slot.sliver = sliced;
+      if (radial) {
+        // center-out stagger: ring 0 launches at t0, each ring 40ms later
+        const ring = Math.round(Math.max(Math.abs(rc.x - epx), Math.abs(rc.y - epy)));
+        slot.t0 = t0 + ring * 40;
+        let dx = Math.sign(px - ecx), dy = Math.sign(py - ecy);
+        if (!dx && !dy) { dx = ((rc.x * 53 + rc.y * 29) % 2) ? 1 : -1; dy = -1; } // epicenter cell: the hash picks a diagonal
+        const sp = 110 + ((rc.x * 31 + rc.y * 17) % 97); // deterministic 110-206 px/s
+        slot.vx = dx * sp; slot.vy = dy * sp * 0.75 - 30;
+      } else if (sliced) {
+        slot.t0 = t0;
+        // sideways sliver: vx biased away from the row center, a small lift
+        const dir = px < COLS * CELL / 2 ? -1 : 1;
+        const sp = 70 + ((rc.x * 31 + rc.y * 17) % 89);
+        slot.vx = dir * sp; slot.vy = -30 - ((rc.x * 53 + rc.y * 29) % 41);
+      } else {
+        slot.t0 = t0;
+        slot.vx = ((rc.x * 53 + rc.y * 29) % 97) - 48;
+        slot.vy = -80 - ((rc.x * 31 + rc.y * 17) % 71);
+      }
       fx.dbg.debris++;
     }
   }
@@ -2533,21 +2725,81 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   // frozen piece is lifted to the first non-colliding height after compaction -
   // an item never tops out its owner.
   function applyItemEffect(kind) {
+    const cells = itemPreviewCells();
     const removed = [];
     const cols = new Set();
-    for (const c of itemPreviewCells()) {
+    for (const c of cells) {
       const v = grid[c.y][c.x];
       if (v) { removed.push({ x: c.x, y: c.y, c: v }); grid[c.y][c.x] = null; }
       cols.add(c.x);
     }
-    fxItemBurst(removed);
+    // footprint bbox from the SAME preview list the telegraph drew (G3: preview
+    // == outcome - every item visual below reads this one bbox, never a re-query)
+    let x0 = COLS, y0 = ROWS, x1 = -1, y1 = -1;
+    for (const c of cells) {
+      if (c.x < x0) x0 = c.x;
+      if (c.x > x1) x1 = c.x;
+      if (c.y < y0) y0 = c.y;
+      if (c.y > y1) y1 = c.y;
+    }
+    const bomb = kind === "bomb" && x1 >= x0;
+    const cut = kind === "cutter" && y1 >= y0;
+    // debris family: bomb = radial shatter from the bbox epicenter, cutter = sideways slivers
+    fxItemBurst(removed, kind, bomb ? (x0 + x1) / 2 : 0, bomb ? (y0 + y1) / 2 : 0);
+    if (FX) {
+      const t0 = performance.now();
+      if (bomb) {
+        // DetonatorCoreFlash: strobe the 3x3 footprint white-hot - 30ms ramp to
+        // ~0.5 alpha, ~180ms decay (the clear-flash single-cycle family). Coords
+        // captured at confirm time from the preview list: preview == outcome by
+        // construction. One fillRect per stored cell in draw(), no re-query.
+        fx.bombFx.t0 = t0;
+        fx.bombFx.x0 = x0; fx.bombFx.y0 = y0; fx.bombFx.x1 = x1; fx.bombFx.y1 = y1;
+        fx.dbg.bombFlash++;
+        // CraterShockwave: expanding ring from the blast epicenter. Own slot -
+        // never contends with the lock-commit fx.wave (L~1517).
+        fx.bombWave.t0 = t0;
+        fx.bombWave.x = (x0 + x1 + 1) / 2 * CELL;
+        fx.bombWave.y = (y0 + y1 + 1) / 2 * CELL;
+        fx.dbg.bombWave++;
+      } else if (cut) {
+        // SliceBeam: one decisive horizontal blade line at the confirmed row -
+        // reads ONLY the confirmed row y, so it can never widen the effect.
+        fx.cutFx.t0 = t0;
+        fx.cutFx.y = y0;
+        fx.dbg.slice++;
+      }
+      // RowMassShake (merged ImpactShakeScaled + RowMassShake): one mass-scaled
+      // shake per use. amp is a pure function of the logic-built removed list -
+      // empty board = light snip, packed stack = hammer. fxShake multiplies by
+      // FX and is FX-gated itself; zero logic reads.
+      if (bomb) fxShake(2.0 + 0.25 * removed.length, 160);
+      else if (cut) fxShake(1.2 + 0.18 * removed.length, 130);
+      if (bomb || cut) fx.dbg.massShake++;
+    }
+    // StackInertiaWobble (cutter): per touched column, count the blocks ABOVE
+    // the cut row BEFORE compaction moves them, then write the existing
+    // wobAmp/wobT0 tables AFTER that column settles - amp proportional to the
+    // blocks that actually fell (cap 2.5px, same inertia family as the
+    // lock-commit pattern). blocksFell is computed locally, never fed back to
+    // the grid; draw() is already FX-gated (L~1437).
+    let tWob = 0, anyWob = false;
+    if (FX && cut) { tWob = performance.now(); anyWob = false; }
     for (const cx of cols) { // column compaction: the only line-completion path
+      let fell = 0;
+      if (FX && cut) { for (let y = 0; y < y0; y++) if (grid[y][cx]) fell++; }
       let write = ROWS - 1;
       for (let y = ROWS - 1; y >= 0; y--) {
         const v = grid[y][cx];
         if (v) { grid[y][cx] = null; grid[write][cx] = v; write--; }
       }
+      if (fell > 0) {
+        fx.wobAmp[cx] = Math.min(2.5, 0.3 * fell) * FX;
+        fx.wobT0[cx] = tWob;
+        anyWob = true;
+      }
     }
+    if (anyWob) fx.dbg.settleWobble++;
     if (cur && collide(cur)) {
       let guard = 0;
       while (collide(cur) && guard++ < ROWS * 2) cur.y--;
@@ -2583,6 +2835,11 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   const walletWarnSheetEl = document.getElementById("walletWarnSheet");
   const railBombCountEl = document.getElementById("railBombCount");
   const railCutterCountEl = document.getElementById("railCutterCount");
+  // items-juice (RailBadgeStockTick): last-rendered stock per kind. A DECREMENT
+  // seen through this ONE update path during a live run is the cost of a shot -
+  // it pops the badge once. endGame/finishSprint zero the stock with
+  // running=false, so a run ending never bumps.
+  const badgeSnap = { bomb: 0, cutter: 0 };
   function updateItemUI() {
     if (sheetWalletEl) sheetWalletEl.textContent = t("ov.wallet") + " " + walletPts;
     if (sheetBombLblEl) sheetBombLblEl.textContent = t("ov.bomb") + " " + stockB;
@@ -2594,6 +2851,14 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     if (walletChipEl) walletChipEl.textContent = "◆ " + fmtPts(walletPts);
     if (railBombCountEl) railBombCountEl.textContent = String(stockB);
     if (railCutterCountEl) railCutterCountEl.textContent = String(stockC);
+    // stock-tick pop: the decrement that enters target mode IS the cost of the
+    // shot - pop that badge once (transform-only CSS). Gated to a live run with
+    // the same kind in target mode, so restarts (KeyR) and run-end zeroes
+    // (running=false) never bump. FX-gated inside badgeBump (reduced-motion
+    // forces FX=0); no canvas, no layout impact.
+    if (running && itemTarget === "bomb" && stockB < badgeSnap.bomb && railBombCountEl) badgeBump(railBombCountEl);
+    if (running && itemTarget === "cutter" && stockC < badgeSnap.cutter && railCutterCountEl) badgeBump(railCutterCountEl);
+    badgeSnap.bomb = stockB; badgeSnap.cutter = stockC;
     // persistence warning: visible ONLY while the guarded storage state is bad
     if (walletWarnOvEl) walletWarnOvEl.classList.toggle("hidden", walletPersistOk);
     if (walletWarnSheetEl) walletWarnSheetEl.classList.toggle("hidden", walletPersistOk);
