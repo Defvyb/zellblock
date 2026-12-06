@@ -38,8 +38,7 @@
   #next { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; flex: 1; min-width: 0; max-width: 150px; height: 34px; }
   /* header cannot shrink below this otherwise; hide NEXT on narrow phones so AUTO stays reachable */
   @media (max-width: 430px) { #next { display: none; } }
-  /* two pills (AUTO + SLIDE) on a 320px phone: tighten padding so neither is pushed off-screen */
-  @media (max-width: 380px) { .pill { padding: 8px 8px; letter-spacing: 0; } }
+  /* the merged ASSIST pill is one button: the old two-pill <=380px tightening is gone (zero-scroll invariant holds) */
   #holdCv { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; width: 34px; height: 34px; }
   .pill {
     flex: none; background: var(--panel); color: var(--dim); border: 1px solid var(--line);
@@ -81,8 +80,7 @@
   <div class="stat"><span class="lbl">SCORE</span><span class="val" id="score">0</span></div>
   <div class="stat"><span class="lbl">LVL</span><span class="val" id="level">1</span></div>
   <canvas id="next" width="150" height="34"></canvas>
-  <button id="autoBtn" class="pill" title="Auto-placement mode (A)">AUTO</button>
-  <button id="slideBtn" class="pill" title="AUTO slide-in placements (V)">SLIDE</button>
+  <button id="assistBtn" class="pill" title="Assist stack: AUTO placement + SLIDE tuck-ins. A = AUTO alone, V = SLIDE alone">ASSIST</button>
 </header>
 <main>
   <div class="boardwrap">
@@ -282,8 +280,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   const overlay = document.getElementById("overlay");
   const ovTitle = document.getElementById("ovTitle");
   const ovBtn = document.getElementById("ovBtn");
-  const autoBtn = document.getElementById("autoBtn");
-  const slideBtn = document.getElementById("slideBtn");
+  const assistBtn = document.getElementById("assistBtn");
   const ovInfo = document.getElementById("ovInfo");
   const ovSprintBtn = document.getElementById("ovSprintBtn");
   const boardbox = document.querySelector("main");
@@ -1501,16 +1498,27 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
       overlay.classList.remove("hidden");
     } else overlay.classList.add("hidden");
   }
-  function toggleAuto() {
-    autoMode = !autoMode;
-    autoBtn.classList.toggle("on", autoMode);
+  // the ASSIST pill mirrors the stack: on-class shows while EITHER mode is on
+  // (KeyV alone leaves it on), the body .auto class follows autoMode as before
+  function syncAssistUI() {
+    assistBtn.classList.toggle("on", autoMode || slideMode);
     document.body.classList.toggle("auto", autoMode);
+  }
+  function toggleAuto() { // power-user path (KeyA): AUTO alone
+    autoMode = !autoMode;
+    syncAssistUI();
     bestDirty = true;
   }
-  function toggleSlide() {
+  function toggleSlide() { // power-user path (KeyV): SLIDE alone; the slide search stays gated on autoMode && slideMode && !manualRot
     slideMode = !slideMode;
-    if (slideMode && !autoMode) toggleAuto(); // coherent assist stack: SLIDE never runs without AUTO
-    slideBtn.classList.toggle("on", slideMode);
+    syncAssistUI();
+    bestDirty = true;
+  }
+  function toggleAssist() { // ASSIST pill: off -> both on; any-on -> both off
+    const on = !(autoMode || slideMode);
+    autoMode = on;
+    slideMode = on;
+    syncAssistUI();
     bestDirty = true;
   }
   function doHold() {
@@ -1566,8 +1574,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     else start();
   });
   if (ovSprintBtn) ovSprintBtn.addEventListener("click", () => startSprint(40));
-  autoBtn.addEventListener("click", toggleAuto);
-  slideBtn.addEventListener("click", toggleSlide);
+  assistBtn.addEventListener("click", toggleAssist);
 
   document.addEventListener("keydown", e => {
     if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"," "].includes(e.key)) e.preventDefault();
@@ -1657,7 +1664,7 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   draw();
   window.__tetris = { get state() { return { grid, cur, autoMode, slideMode, score, lines, level, anim, running, gameOver,
     sprintMode, sprintGoal, sprintDone,
-    sprintMs: sprintDone ? sprintFinalMs : (sprintMode ? performance.now() - sprintT0 : 0) }; }, start, move, hardDrop, toggleAuto, toggleSlide, best: () => curBest(),
+    sprintMs: sprintDone ? sprintFinalMs : (sprintMode ? performance.now() - sprintT0 : 0) }; }, start, move, hardDrop, toggleAuto, toggleSlide, toggleAssist, best: () => curBest(),
     // feature-B test surface: sprint goal + local best, haptic counters, theme mapping
     startSprint, bestSprint: bestSprintLoad, hapticsDbg: hapticsDbgSnap, themeDbg: themeDbgSnap,
     applyTheme: () => applyThemeParams(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.themeParams),
