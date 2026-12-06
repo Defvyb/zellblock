@@ -54,7 +54,7 @@
     align-items: center; justify-content: center; gap: 14px;
     background: rgba(10,13,26,.85); border-radius: 10px; backdrop-filter: blur(3px);
     line-height: 1.4;
-    z-index: 20; /* keeps the start/game-over overlay ABOVE the floating item rail (items v2) */
+    z-index: 20; /* the overlay covers the WHOLE board - nothing floats over it (owner invariant 2026-12-06) */
   }
   .overlay h2 { font-size: clamp(20px, 5vh, 30px); letter-spacing: 3px; }
   .overlay button {
@@ -114,10 +114,11 @@
   }
   .help-langs button.on { background: var(--accent); color: #06281f; border-color: var(--accent); }
   /* ---- ITEMS V2 (owner phone playtest, 2026-12-06): header wallet chip,
-  persistence warning lines, floating item rail. The chip is an inline addition
+  persistence warning lines, item rail. The chip is an inline addition
   next to ASSIST that shrinks to icon size at <=430px (NEXT is already hidden
-  there); the rail buttons are ABSOLUTELY positioned inside .boardwrap - neither
-  enters the document flow, so the zero-scroll invariant holds. */
+  there). The rail is NO LONGER floating over the board - OWNER INVARIANT
+  (2026-12-06, verbatim): «игровое окно оно не должно быть закрываться другими
+  кнопками» - it is an inline flex segment of the touch bar (see .item-rail). */
   #walletChip {
     flex: none; background: var(--panel); color: var(--accent); border: 1px solid var(--line);
     border-radius: 10px; padding: 8px 10px; font-size: 11px; font-weight: 700;
@@ -125,10 +126,16 @@
   }
   @media (max-width: 430px) { #walletChip { padding: 8px 6px; letter-spacing: 0; } }
   .wallet-warn { color: #ffb4a2; font-size: 10px; letter-spacing: .5px; text-align: center; }
-  .item-rail { position: absolute; right: 6px; bottom: 10px; z-index: 5; display: flex; flex-direction: column; gap: 8px; }
-  .rail-btn {
-    position: relative; width: 42px; height: 42px; border-radius: 50%;
-    background: rgba(26, 31, 53, .72); color: var(--text); border: 1px solid var(--line);
+  /* OWNER INVARIANT (2026-12-06): «потом кнопки не должны быть на игровом поле» -
+  the item rail lives INSIDE the bottom touch bar as an inline flex segment, never
+  over the board. Fit at a 360px phone: body pads 8px/side -> 344px; .touch has
+  6 flex children (5 control buttons + this segment) with 5x8px gaps = 40px;
+  304px split flex:1x5 + flex:2 -> control buttons ~43px, segment ~87px, each
+  item button ~40px - one 58px-tall row, zero scroll (flex shrinks, nothing wraps). */
+  .item-rail { display: flex; flex: 2; gap: 6px; min-width: 0; }
+  .item-rail .rail-btn {
+    position: relative; flex: 1; min-width: 0; max-width: 84px; height: 58px; border-radius: 14px;
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
     font-size: 18px; line-height: 1; cursor: pointer; touch-action: manipulation; opacity: .8;
   }
   .rail-btn:active { opacity: 1; }
@@ -146,11 +153,12 @@
   @keyframes badge-bump { from { transform: scale(1.25); } to { transform: scale(1); } }
   .rail-badge.bump { animation: badge-bump 150ms ease-out; }
   /* live price tag (owner honesty mandate 2026-12-06): the price is VISIBLE
-  BEFORE the tap. Absolutely positioned under the round button - the rail is
-  already absolute over the board, so the tag can never shift layout or add
-  scroll (zero-scroll invariant). pointer-events off: it never eats a tap. */
+  BEFORE the tap. Absolutely positioned INSIDE the bar button (bottom strip,
+  below the icon) - absolute inside a fixed-height button can never shift
+  layout or add scroll (zero-scroll invariant). pointer-events off: it never
+  eats a tap. */
   .rail-price {
-    position: absolute; bottom: -8px; left: 50%; transform: translateX(-50%);
+    position: absolute; bottom: 3px; left: 50%; transform: translateX(-50%);
     font-size: 9px; font-weight: 700; line-height: 12px; padding: 0 4px;
     border-radius: 7px; background: rgba(26, 31, 53, .85); color: var(--text);
     border: 1px solid var(--line); pointer-events: none; opacity: .9; white-space: nowrap;
@@ -199,14 +207,6 @@
         <span id="walletWarnOv" class="wallet-warn hidden">wallet not persisted on this device</span>
       </div>
     </div>
-    <!-- items v2: floating rail buttons (owner bug report 2026-12-06). Separate
-    DOM elements ABOVE the canvas: their touches never reach the board gesture
-    listeners. Stock > 0 -> useItem with a smart default cursor; stock 0 -> the
-    item sheet (buy path) opens instead. -->
-    <div id="itemRail" class="item-rail">
-      <button id="railBomb" class="rail-btn" aria-label="Bomb">&#128163;<span id="railBombCount" class="rail-badge">0</span><span id="railBombPrice" class="rail-price">1500</span></button>
-      <button id="railCutter" class="rail-btn" aria-label="Cutter">&#9986;<span id="railCutterCount" class="rail-badge">0</span><span id="railCutterPrice" class="rail-price">4000</span></button>
-    </div>
   </div>
 </main>
 <div class="touch">
@@ -215,6 +215,16 @@
   <button id="tbRight" data-k="ArrowRight" aria-label="right">&#9654;</button>
   <button id="tbRot" data-k="rotate" aria-label="rotate">&#8635;</button>
   <button id="tbDrop" data-k="drop" aria-label="hard drop">&#9699;</button>
+  <!-- items v2 (relocated 2026-12-06, owner: «потом кнопки не должны быть на игровом поле»):
+  the item buttons are INLINE members of the touch bar - the board is never covered.
+  Separate DOM elements: their touches never reach the board gesture listeners.
+  Stock > 0 -> useItem with a smart default cursor; stock 0 -> the item sheet
+  (buy path) opens instead. Ids, badges, live price tags and the one-tap
+  quick-buy behavior are unchanged - only the container moved. -->
+  <div id="itemRail" class="item-rail">
+    <button id="railBomb" class="rail-btn" aria-label="Bomb">&#128163;<span id="railBombCount" class="rail-badge">0</span><span id="railBombPrice" class="rail-price">1500</span></button>
+    <button id="railCutter" class="rail-btn" aria-label="Cutter">&#9986;<span id="railCutterCount" class="rail-badge">0</span><span id="railCutterPrice" class="rail-price">4000</span></button>
+  </div>
 </div>
 <div id="itemSheet" class="sheet hidden">
   <div class="sheet-head">
@@ -2390,7 +2400,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
     draw();
   });
 
-  document.querySelectorAll(".touch button").forEach(btn => {
+  // direct children only: the item rail (#itemRail) now lives INSIDE the touch bar,
+  // but its buttons keep their OWN click listeners - they must not pick up the
+  // control-button pointerdown wiring (no data-k, preventDefault side effects).
+  document.querySelectorAll(".touch > button").forEach(btn => {
     const k = btn.dataset.k;
     btn.addEventListener("pointerdown", e => {
       e.preventDefault();
@@ -2943,9 +2956,10 @@ if (matchMedia("(pointer: coarse)").matches || "ontouchstart" in window || navig
   if (loBombBuyEl) loBombBuyEl.addEventListener("click", () => buy("bomb", 1));
   const loCutterBuyEl = document.getElementById("loCutterBuy");
   if (loCutterBuyEl) loCutterBuyEl.addEventListener("click", () => buy("cutter", 1));
-  // ---- items v2: floating rail buttons over the board (owner bug report
-  // 2026-12-06). Separate DOM elements above the canvas: their touches never
-  // reach the board gesture listeners. Stock > 0 -> useItem(kind) with the smart
+  // ---- items v2: rail buttons, relocated INTO the touch bar (owner invariant
+  // 2026-12-06: «игровое окно оно не должно быть закрываться другими кнопками»).
+  // Separate DOM elements off the canvas: their touches never reach the board
+  // gesture listeners. Stock > 0 -> useItem(kind) with the smart
   // default cursor; stock 0 -> open the item sheet (buy path). The score-pill
   // sheet path and the overlay loadout path stay unchanged.
   const railBombEl = document.getElementById("railBomb");
