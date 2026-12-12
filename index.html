@@ -54,7 +54,7 @@
     header { gap: 6px; }
     .stat { min-width: 44px; padding: 5px 6px; }
     .stat .val { font-size: 13px; }
-    #assistBtn { padding: 8px 8px; }
+    #assistBtn { padding: 8px 8px; position: relative; }
     #walletChip { padding: 8px 6px; letter-spacing: 0; }
     .help-pill { width: 32px; padding: 7px 0; position: relative; }
     /* PLAYTEST FIX RUN (2026-12-06, MINOR 7): the gear is the ONLY mid-run
@@ -64,6 +64,15 @@
     area with ZERO layout impact (the header keeps its exact width - the
     one-line/zero-scroll invariant is untouched, unlike a width bump). */
     .help-pill::after {
+      content: ""; position: absolute; top: 50%; left: 50%;
+      width: 44px; height: 44px; transform: translate(-50%, -50%);
+    }
+    /* F24 (playtest D2): the ASSIST pill renders ~31px tall on a 360px phone -
+    below the project's own 44px touch floor - and a vertical miss lands on the
+    board (rotates the piece). SAME invisible hit expander as the gear above:
+    44x44 absolute ::after, ZERO layout impact (the header keeps its exact
+    height - the one-line/zero-scroll invariant is untouched). */
+    #assistBtn::after {
       content: ""; position: absolute; top: 50%; left: 50%;
       width: 44px; height: 44px; transform: translate(-50%, -50%);
     }
@@ -601,6 +610,9 @@ at init and on every language switch. -->
   function knob(name) {
     return currentKnobs[name];
   }
+  function knobSnapshot() {
+    return Object.assign({}, currentKnobs);
+  }
   function dropCadence(lv) {
     return Math.max(knob("dropFloor"), knob("dropStart") - (lv - 1) * knob("dropPerLevel"));
   }
@@ -619,6 +631,10 @@ at init and on every language switch. -->
     }
     dropTickCache.set(key, ticks);
     return ticks;
+  }
+  function resetKnobs() {
+    currentKnobs = createKnobs();
+    return knobSnapshot();
   }
   var SCORE = Object.freeze({
     clear: Object.freeze([0, 100, 300, 500, 800]),
@@ -986,7 +1002,10 @@ at init and on every language switch. -->
     let base = SCORE.clear[S.anim.n];
     if (tspinClear) base = SCORE.tspin[S.anim.n];
     let clearScore = base * (lvAtScore + 1);
-    if (b2bApplied) clearScore = Math.floor((clearScore * Math.round(SCORE.b2bMult * 2) + 1) / 2);
+    if (b2bApplied) {
+      const mP = Math.round(SCORE.b2bMult * 1e3);
+      clearScore = Math.floor((clearScore * mP + 500) / 1e3);
+    }
     S.b2bStreak = difficult ? S.b2bStreak + 1 : 0;
     S.score += clearScore;
     let perfectClear = false;
@@ -1539,7 +1558,6 @@ at init and on every language switch. -->
     S.rules = resolveRules(typeof log.rulesId === "string" ? log.rulesId : log.mode === "sprint" ? "sprint" : log.mode === "daily" ? "daily" : "classic");
     if (typeof log.wallet0 === "number") S.runStartWallet = Math.trunc(log.wallet0);
     let unsettled = false;
-    const settled = () => S.gameOver || !S.running || !S.anim && !S.pendingLock && S.cur;
     if (typeof log.v === "number" && log.v >= 2) {
       let target = 0;
       for (const entry of log.log) {
@@ -1560,10 +1578,12 @@ at init and on every language switch. -->
       }
       if (!unsettled) {
         let guard = 0;
-        while (!settled() && guard++ < 2e4) h.step();
-        if (!settled()) unsettled = true;
+        const drainEnd = () => S.gameOver || !S.running || !S.anim && !S.pendingLock && S.cur;
+        while (!drainEnd() && guard++ < 2e4) h.step();
+        if (!drainEnd()) unsettled = true;
       }
     } else {
+      const settled = () => S.gameOver || !S.running || !S.anim && !S.pendingLock && S.cur;
       const step = () => {
         if (S.pendingLock) {
           h.fxTrailClear();
@@ -1659,6 +1679,7 @@ at init and on every language switch. -->
     for (let i = 1; i < 4; i++) rots.push(rotate(rots[i - 1], 1));
     const kCur = rots.findIndex((r) => sameM(r, S.cur.m));
     const anchor = S.cur.x;
+    const spinSym = rots.every((r) => sameM(r, rots[0]));
     let best = null;
     const wins = (sc, k, y, x) => {
       if (!best) return true;
@@ -1671,7 +1692,7 @@ at init and on every language switch. -->
     };
     const gv = gridView(S);
     const scoreAt = (m, px, py, drift) => scorePlacement(gv, m, px, py) - (sameM(m, S.cur.baseM) ? 0 : knob("rotAdopt")) - drift;
-    if (S.autoMode && S.slideMode && !S.manualRot) {
+    if (S.autoMode && S.slideMode && !S.manualRot && !spinSym) {
       const seen = /* @__PURE__ */ new Set();
       let evals = 0;
       const MAX_EVALS = 64;
@@ -1813,6 +1834,7 @@ at init and on every language switch. -->
     S.stockC = 0;
     h.earnSync();
     h.flushSave();
+    resetKnobs();
   }
   function endGame(S, h) {
     logFinalEntry(S);
@@ -2415,7 +2437,7 @@ at init and on every language switch. -->
       "help.pillTitle": { ru: "\u041F\u043E\u043C\u043E\u0449\u044C: \u043A\u0430\u043A \u0438\u0433\u0440\u0430\u0442\u044C", en: "Help: how to play", uk: "\u0414\u043E\u043F\u043E\u043C\u043E\u0433\u0430: \u044F\u043A \u0433\u0440\u0430\u0442\u0438", de: "Hilfe: Spielregeln", fr: "Aide : comment jouer", es: "Ayuda: c\xF3mo jugar", pt: "Ajuda: como jogar", tr: "Yard\u0131m: nas\u0131l oynan\u0131r", zh: "\u5E2E\u52A9\uFF1A\u5982\u4F55\u5F00\u59CB\u6E38\u620F", ja: "\u30D8\u30EB\u30D7\uFF1A\u904A\u3073\u65B9", it: "Aiuto: come si gioca" },
       "help.lang": { ru: "\u042F\u0437\u044B\u043A", en: "Language", uk: "\u041C\u043E\u0432\u0430", de: "Sprache", fr: "Langue", es: "Idioma", pt: "Idioma", tr: "Dil", zh: "\u8BED\u8A00", ja: "\u8A00\u8A9E", it: "Lingua" },
       "help.modesT": { ru: "\u0420\u0435\u0436\u0438\u043C\u044B", en: "Modes", uk: "\u0420\u0435\u0436\u0438\u043C\u0438", de: "Modi", fr: "Modes", es: "Modos", pt: "Modos", tr: "Modlar", zh: "\u6A21\u5F0F", ja: "\u30E2\u30FC\u30C9", it: "Modalit\xE0" },
-      "help.modes": { ru: "\u041E\u0431\u044B\u0447\u043D\u0430\u044F \u0438\u0433\u0440\u0430. ASSIST: \u043E\u0434\u043D\u043E \u043A\u0430\u0441\u0430\u043D\u0438\u0435 \u0432\u043A\u043B\u044E\u0447\u0430\u0435\u0442 \u0443\u043C\u043D\u044B\u0439 \u0441\u0442\u0435\u043A - AUTO \u0441\u0430\u043C \u043F\u043E\u0434\u0431\u0438\u0440\u0430\u0435\u0442 \u043F\u043E\u0432\u043E\u0440\u043E\u0442 \u0438 \u043C\u0435\u0441\u0442\u043E \u0434\u043B\u044F \u0444\u0438\u0433\u0443\u0440\u044B \u0432 \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u043E\u0439 \u043A\u043E\u043B\u043E\u043D\u043A\u0435, SLIDE \u043F\u043E\u0434\u0432\u043E\u0434\u0438\u0442 \u0444\u0438\u0433\u0443\u0440\u0443 \u043F\u043E\u0434 \u043D\u0430\u0432\u0438\u0441\u0430\u043D\u0438\u044F. \u0422\u0435\u043D\u044C \u0432\u0441\u0435\u0433\u0434\u0430 \u043F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0435\u0442 \u0442\u043E\u0447\u043D\u043E\u0435 \u043C\u0435\u0441\u0442\u043E \u043F\u0440\u0438\u0437\u0435\u043C\u043B\u0435\u043D\u0438\u044F. \u0422\u043E\u043B\u044C\u043A\u043E SLIDE: \u043A\u043B\u0430\u0432\u0438\u0448\u0430 V (\u0442\u0430\u043F \u043F\u043E \u043A\u043D\u043E\u043F\u043A\u0435 \u0432\u043A\u043B\u044E\u0447\u0430\u0435\u0442 \u043E\u0431\u0430 \u0441\u0440\u0430\u0437\u0443).", en: "Normal run: play freely. ASSIST: one tap turns the smart stack on - AUTO picks the rotation and resting spot for the column you steer to, SLIDE adds tuck-ins under overhangs. The shadow always shows exactly where the piece will land. SLIDE-only: press V (the pill turns both on together).", uk: "\u0417\u0432\u0438\u0447\u0430\u0439\u043D\u0430 \u0433\u0440\u0430. ASSIST: \u043E\u0434\u043D\u0435 \u0442\u043E\u0440\u043A\u0430\u043D\u043D\u044F \u0432\u043C\u0438\u043A\u0430\u0454 \u0440\u043E\u0437\u0443\u043C\u043D\u0438\u0439 \u0441\u0442\u0435\u043A - AUTO \u0441\u0430\u043C \u043F\u0456\u0434\u0431\u0438\u0440\u0430\u0454 \u043F\u043E\u0432\u043E\u0440\u043E\u0442 \u0456 \u043C\u0456\u0441\u0446\u0435 \u0434\u043B\u044F \u0444\u0456\u0433\u0443\u0440\u0438 \u0443 \u0432\u0438\u0431\u0440\u0430\u043D\u0456\u0439 \u043A\u043E\u043B\u043E\u043D\u0446\u0456, SLIDE \u043F\u0456\u0434\u0432\u043E\u0434\u0438\u0442\u044C \u0444\u0456\u0433\u0443\u0440\u0443 \u043F\u0456\u0434 \u043D\u0430\u0432\u0438\u0441\u0430\u043D\u043D\u044F. \u0422\u0456\u043D\u044C \u0437\u0430\u0432\u0436\u0434\u0438 \u043F\u043E\u043A\u0430\u0437\u0443\u0454 \u0442\u043E\u0447\u043D\u0435 \u043C\u0456\u0441\u0446\u0435 \u043F\u0440\u0438\u0437\u0435\u043C\u043B\u0435\u043D\u043D\u044F. \u041B\u0438\u0448\u0435 SLIDE: \u043A\u043B\u0430\u0432\u0456\u0448\u0430 V (\u0442\u0430\u043F \u043F\u043E \u043A\u043D\u043E\u043F\u0446\u0456 \u0432\u043C\u0438\u043A\u0430\u0454 \u043E\u0431\u0438\u0434\u0432\u0430 \u043E\u0434\u0440\u0430\u0437\u0443).", de: "Normales Spiel. ASSIST: ein Tap schaltet den smarten Stack ein - AUTO w\xE4hlt Drehung und Landeplatz f\xFCr die Spalte, SLIDE schiebt Figuren unter \xDCberh\xE4nge. Der Schatten zeigt immer genau die Landung. Nur SLIDE: Taste V (der Knopf schaltet beide zusammen ein).", fr: "Partie normale. ASSIST : un appui active le stack intelligent - AUTO choisit la rotation et la place pour la colonne vis\xE9e, SLIDE glisse sous les surplombs. L'ombre montre toujours exactement l'atterrissage. SLIDE seul : touche V (le bouton active les deux ensemble).", es: "Partida normal. ASSIST: un toque activa el stack inteligente - AUTO elige la rotaci\xF3n y el sitio de la columna apuntada, SLIDE se desliza bajo salientes. La sombra siempre muestra exactamente d\xF3nde caer\xE1. Solo SLIDE: tecla V (el bot\xF3n activa ambos a la vez).", pt: "Partida normal. ASSIST: um toque liga o stack inteligente - AUTO escolhe a rota\xE7\xE3o e o lugar da coluna mirada, SLIDE desliza sob sali\xEAncias. A sombra sempre mostra exatamente onde a pe\xE7a vai cair. S\xF3 SLIDE: tecla V (o bot\xE3o liga os dois juntos).", tr: "Normal oyun. ASSIST: tek dokunu\u015F ak\u0131ll\u0131 y\u0131\u011F\u0131n\u0131 a\xE7ar - AUTO hedef s\xFCtun i\xE7in d\xF6n\xFC\u015F ve ini\u015F yerini se\xE7er, SLIDE \xE7\u0131k\u0131nt\u0131lar\u0131n alt\u0131na kayar. G\xF6lge her zaman tam ini\u015F yerini g\xF6sterir. Yaln\u0131z SLIDE: V tu\u015Fu (d\xFC\u011Fme ikisini birlikte a\xE7ar).", zh: "\u666E\u901A\u6A21\u5F0F\u3002ASSIST\uFF1A\u8F7B\u70B9\u4E00\u4E0B\u5373\u53EF\u5F00\u542F\u667A\u80FD\u8F85\u52A9 - AUTO \u4E3A\u6307\u5411\u7684\u5217\u81EA\u52A8\u9009\u62E9\u65CB\u8F6C\u548C\u843D\u70B9\uFF0CSLIDE \u5C06\u65B9\u5757\u6ED1\u5165\u60AC\u6311\u4E0B\u65B9\u3002\u5F71\u5B50\u59CB\u7EC8\u7CBE\u786E\u663E\u793A\u843D\u70B9\u3002\u4EC5 SLIDE\uFF1A\u6309 V \u952E\uFF08\u6309\u94AE\u4F1A\u540C\u65F6\u5F00\u542F\u4E24\u8005\uFF09\u3002", ja: "\u30CE\u30FC\u30DE\u30EB\u30D7\u30EC\u30A4\u3002ASSIST\uFF1A\u30EF\u30F3\u30BF\u30C3\u30D7\u3067\u30B9\u30DE\u30FC\u30C8\u30B9\u30BF\u30C3\u30AF\u958B\u59CB - AUTO \u306F\u5411\u3044\u3066\u3044\u308B\u5217\u306E\u56DE\u8EE2\u3068\u7740\u5730\u4F4D\u7F6E\u3092\u81EA\u52D5\u3067\u9078\u3073\u3001SLIDE \u306F\u5F35\u308A\u51FA\u3057\u306E\u4E0B\u3078\u6F5C\u308A\u8FBC\u307F\u307E\u3059\u3002\u5F71\u306F\u5E38\u306B\u6B63\u78BA\u306A\u7740\u5730\u4F4D\u7F6E\u3092\u793A\u3057\u307E\u3059\u3002SLIDE \u306E\u307F\uFF1AV \u30AD\u30FC\uFF08\u30DC\u30BF\u30F3\u306F\u4E21\u65B9\u3092\u540C\u6642\u306B\u5207\u308A\u66FF\u3048\u307E\u3059\uFF09\u3002", it: "Partita normale. ASSIST: un tocco attiva lo stack intelligente - AUTO sceglie rotazione e punto di appoggio per la colonna mirata, SLIDE scivola sotto gli sporni. L'ombra mostra sempre esattamente l'atterraggio. Solo SLIDE: tasto V (il pulsante accende entrambi insieme)." },
+      "help.modes": { ru: "\u041E\u0431\u044B\u0447\u043D\u0430\u044F \u0438\u0433\u0440\u0430. ASSIST \u0432\u043A\u043B\u044E\u0447\u0451\u043D \u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E (\u043A\u043D\u043E\u043F\u043A\u0430 \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0430\u0435\u0442): AUTO \u0441\u0430\u043C \u043F\u043E\u0434\u0431\u0438\u0440\u0430\u0435\u0442 \u043F\u043E\u0432\u043E\u0440\u043E\u0442 \u0438 \u043C\u0435\u0441\u0442\u043E \u0434\u043B\u044F \u0444\u0438\u0433\u0443\u0440\u044B \u0432 \u0432\u044B\u0431\u0440\u0430\u043D\u043D\u043E\u0439 \u043A\u043E\u043B\u043E\u043D\u043A\u0435, SLIDE \u043F\u043E\u0434\u0432\u043E\u0434\u0438\u0442 \u0444\u0438\u0433\u0443\u0440\u0443 \u043F\u043E\u0434 \u043D\u0430\u0432\u0438\u0441\u0430\u043D\u0438\u044F, \u0440\u0443\u0447\u043D\u043E\u0439 \u043F\u043E\u0432\u043E\u0440\u043E\u0442 \u0432\u043E\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442 \u0444\u0438\u0433\u0443\u0440\u0443 \u043A \u043E\u0431\u044B\u0447\u043D\u043E\u0439 \u0442\u0435\u043D\u0438. \u0422\u0435\u043D\u044C \u0432\u0441\u0435\u0433\u0434\u0430 \u043F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0435\u0442 \u0442\u043E\u0447\u043D\u043E\u0435 \u043C\u0435\u0441\u0442\u043E \u043F\u0440\u0438\u0437\u0435\u043C\u043B\u0435\u043D\u0438\u044F. \u0422\u043E\u043B\u044C\u043A\u043E SLIDE: \u043A\u043B\u0430\u0432\u0438\u0448\u0430 V (\u0442\u0430\u043F \u043F\u043E \u043A\u043D\u043E\u043F\u043A\u0435 \u0432\u043A\u043B\u044E\u0447\u0430\u0435\u0442 \u043E\u0431\u0430 \u0441\u0440\u0430\u0437\u0443).", en: "Normal run: play freely. ASSIST is on by default (the pill toggles it): AUTO picks the rotation and resting spot for the column you steer to, SLIDE adds tuck-ins under overhangs, a manual rotate hands the piece back to the plain shadow. The shadow always shows exactly where the piece will land. SLIDE-only: press V (the pill turns both on together).", uk: "\u0417\u0432\u0438\u0447\u0430\u0439\u043D\u0430 \u0433\u0440\u0430. ASSIST \u0443\u0432\u0456\u043C\u043A\u043D\u0435\u043D\u043E \u0437\u0430 \u0437\u0430\u043C\u043E\u0432\u0447\u0443\u0432\u0430\u043D\u043D\u044F\u043C (\u043A\u043D\u043E\u043F\u043A\u0430 \u043F\u0435\u0440\u0435\u043C\u0438\u043A\u0430\u0454): AUTO \u0441\u0430\u043C \u043F\u0456\u0434\u0431\u0438\u0440\u0430\u0454 \u043F\u043E\u0432\u043E\u0440\u043E\u0442 \u0456 \u043C\u0456\u0441\u0446\u0435 \u0434\u043B\u044F \u0444\u0456\u0433\u0443\u0440\u0438 \u0443 \u0432\u0438\u0431\u0440\u0430\u043D\u0456\u0439 \u043A\u043E\u043B\u043E\u043D\u0446\u0456, SLIDE \u043F\u0456\u0434\u0432\u043E\u0434\u0438\u0442\u044C \u0444\u0456\u0433\u0443\u0440\u0443 \u043F\u0456\u0434 \u043D\u0430\u0432\u0438\u0441\u0430\u043D\u043D\u044F, \u0440\u0443\u0447\u043D\u0438\u0439 \u043F\u043E\u0432\u043E\u0440\u043E\u0442 \u043F\u043E\u0432\u0435\u0440\u0442\u0430\u0454 \u0444\u0456\u0433\u0443\u0440\u0443 \u0434\u043E \u0437\u0432\u0438\u0447\u0430\u0439\u043D\u043E\u0457 \u0442\u0456\u043D\u0456. \u0422\u0456\u043D\u044C \u0437\u0430\u0432\u0436\u0434\u0438 \u043F\u043E\u043A\u0430\u0437\u0443\u0454 \u0442\u043E\u0447\u043D\u0435 \u043C\u0456\u0441\u0446\u0435 \u043F\u0440\u0438\u0437\u0435\u043C\u043B\u0435\u043D\u043D\u044F. \u041B\u0438\u0448\u0435 SLIDE: \u043A\u043B\u0430\u0432\u0456\u0448\u0430 V (\u0442\u0430\u043F \u043F\u043E \u043A\u043D\u043E\u043F\u0446\u0456 \u0432\u043C\u0438\u043A\u0430\u0454 \u043E\u0431\u0438\u0434\u0432\u0430 \u043E\u0434\u0440\u0430\u0437\u0443).", de: "Normales Spiel. ASSIST ist standardm\xE4\xDFig an (der Knopf schaltet um): AUTO w\xE4hlt Drehung und Landeplatz f\xFCr die Spalte, SLIDE schiebt Figuren unter \xDCberh\xE4nge, eine manuelle Drehung gibt die Figur zur\xFCck zum einfachen Schatten. Der Schatten zeigt immer genau die Landung. Nur SLIDE: Taste V (der Knopf schaltet beide zusammen ein).", fr: "Partie normale. ASSIST est activ\xE9 par d\xE9faut (le bouton bascule) : AUTO choisit la rotation et la place pour la colonne vis\xE9e, SLIDE glisse sous les surplombs, une rotation manuelle rend la pi\xE8ce \xE0 l'ombre simple. L'ombre montre toujours exactement l'atterrissage. SLIDE seul : touche V (le bouton active les deux ensemble).", es: "Partida normal. ASSIST viene activado por defecto (el bot\xF3n lo alterna): AUTO elige la rotaci\xF3n y el sitio de la columna apuntada, SLIDE se desliza bajo salientes, una rotaci\xF3n manual devuelve la pieza a la sombra simple. La sombra siempre muestra exactamente d\xF3nde caer\xE1. Solo SLIDE: tecla V (el bot\xF3n activa ambos a la vez).", pt: "Partida normal. ASSIST vem ligado por padr\xE3o (o bot\xE3o alterna): AUTO escolhe a rota\xE7\xE3o e o lugar da coluna mirada, SLIDE desliza sob sali\xEAncias, uma rota\xE7\xE3o manual devolve a pe\xE7a \xE0 sombra simples. A sombra sempre mostra exatamente onde a pe\xE7a vai cair. S\xF3 SLIDE: tecla V (o bot\xE3o liga os dois juntos).", tr: "Normal oyun. ASSIST varsay\u0131lan olarak a\xE7\u0131k (d\xFC\u011Fme de\u011Fi\u015Ftirir): AUTO hedef s\xFCtun i\xE7in d\xF6n\xFC\u015F ve ini\u015F yerini se\xE7er, SLIDE \xE7\u0131k\u0131nt\u0131lar\u0131n alt\u0131na kayar, manuel d\xF6n\xFC\u015F par\xE7ay\u0131 sade g\xF6lgeye geri verir. G\xF6lge her zaman tam ini\u015F yerini g\xF6sterir. Yaln\u0131z SLIDE: V tu\u015Fu (d\xFC\u011Fme ikisini birlikte a\xE7ar).", zh: "\u666E\u901A\u6A21\u5F0F\u3002\u667A\u80FD\u8F85\u52A9\u9ED8\u8BA4\u5F00\u542F\uFF08\u6309\u94AE\u5207\u6362\uFF09\uFF1AAUTO \u4E3A\u6307\u5411\u7684\u5217\u81EA\u52A8\u9009\u62E9\u65CB\u8F6C\u548C\u843D\u70B9\uFF0CSLIDE \u5C06\u65B9\u5757\u6ED1\u5165\u60AC\u6311\u4E0B\u65B9\uFF0C\u624B\u52A8\u65CB\u8F6C\u4F1A\u8BA9\u65B9\u5757\u56DE\u5230\u666E\u901A\u5F71\u5B50\u3002\u5F71\u5B50\u59CB\u7EC8\u7CBE\u786E\u663E\u793A\u843D\u70B9\u3002\u4EC5 SLIDE\uFF1A\u6309 V \u952E\uFF08\u6309\u94AE\u4F1A\u540C\u65F6\u5F00\u542F\u4E24\u8005\uFF09\u3002", ja: "\u30CE\u30FC\u30DE\u30EB\u30D7\u30EC\u30A4\u3002ASSIST \u306F\u30C7\u30D5\u30A9\u30EB\u30C8\u3067\u30AA\u30F3\uFF08\u30DC\u30BF\u30F3\u3067\u5207\u66FF\uFF09\uFF1AAUTO \u306F\u5411\u3044\u3066\u3044\u308B\u5217\u306E\u56DE\u8EE2\u3068\u7740\u5730\u4F4D\u7F6E\u3092\u81EA\u52D5\u3067\u9078\u3073\u3001SLIDE \u306F\u5F35\u308A\u51FA\u3057\u306E\u4E0B\u3078\u6F5C\u308A\u8FBC\u307F\u307E\u3059\u3002\u624B\u52D5\u56DE\u8EE2\u3067\u306F\u305D\u306E\u30D4\u30FC\u30B9\u306F\u666E\u901A\u306E\u5F71\u306B\u623B\u308A\u307E\u3059\u3002\u5F71\u306F\u5E38\u306B\u6B63\u78BA\u306A\u7740\u5730\u4F4D\u7F6E\u3092\u793A\u3057\u307E\u3059\u3002SLIDE \u306E\u307F\uFF1AV \u30AD\u30FC\uFF08\u30DC\u30BF\u30F3\u306F\u4E21\u65B9\u3092\u540C\u6642\u306B\u5207\u308A\u66FF\u3048\u307E\u3059\uFF09\u3002", it: "Partita normale. ASSIST \xE8 attivo per impostazione predefinita (il pulsante alterna): AUTO sceglie rotazione e punto di appoggio per la colonna mirata, SLIDE scivola sotto gli sporni, una rotazione manuale restituisce il pezzo all'ombra semplice. L'ombra mostra sempre esattamente l'atterraggio. Solo SLIDE: tasto V (il pulsante accende entrambi insieme)." },
       "help.sprintT": { ru: "\u0421\u043F\u0440\u0438\u043D\u0442 40 \u043B\u0438\u043D\u0438\u0439", en: "Sprint 40L", uk: "\u0421\u043F\u0440\u0438\u043D\u0442 40 \u043B\u0456\u043D\u0456\u0439", de: "Sprint 40L", fr: "Sprint 40L", es: "Sprint 40L", pt: "Sprint 40L", tr: "Sprint 40L", zh: "40 \u884C\u51B2\u523A", ja: "\u30B9\u30D7\u30EA\u30F3\u30C840L", it: "Sprint 40L" },
       "help.sprint": { ru: "\u0423\u0431\u0435\u0440\u0438 40 \u043B\u0438\u043D\u0438\u0439 \u043A\u0430\u043A \u043C\u043E\u0436\u043D\u043E \u0431\u044B\u0441\u0442\u0440\u0435\u0435. \u041B\u0443\u0447\u0448\u0435\u0435 \u0432\u0440\u0435\u043C\u044F \u0445\u0440\u0430\u043D\u0438\u0442\u0441\u044F \u043D\u0430 \u044D\u0442\u043E\u043C \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0435.", en: "Clear 40 lines as fast as possible. Your best time is kept on this device.", uk: "\u041F\u0440\u0438\u0431\u0435\u0440\u0438 40 \u043B\u0456\u043D\u0456\u0439 \u044F\u043A \u043C\u043E\u0436\u043D\u0430 \u0448\u0432\u0438\u0434\u0448\u0435. \u041D\u0430\u0439\u043A\u0440\u0430\u0449\u0438\u0439 \u0447\u0430\u0441 \u0437\u0431\u0435\u0440\u0456\u0433\u0430\u0454\u0442\u044C\u0441\u044F \u043D\u0430 \u0446\u044C\u043E\u043C\u0443 \u043F\u0440\u0438\u0441\u0442\u0440\u043E\u0457.", de: "R\xE4ume 40 Reihen so schnell wie m\xF6glich ab. Deine Bestzeit bleibt auf diesem Ger\xE4t.", fr: "Efface 40 lignes le plus vite possible. Ton meilleur temps reste sur cet appareil.", es: "Despeja 40 l\xEDneas lo m\xE1s r\xE1pido posible. Tu mejor tiempo se guarda en este dispositivo.", pt: "Limpe 40 linhas o mais r\xE1pido poss\xEDvel. Seu melhor tempo fica neste dispositivo.", tr: "40 sat\u0131r\u0131 olabildi\u011Fince h\u0131zl\u0131 temizle. En iyi s\xFCren bu cihazda saklan\u0131r.", zh: "\u4EE5\u6700\u5FEB\u901F\u5EA6\u6D88\u9664 40 \u884C\u3002\u4F60\u7684\u6700\u4F73\u6210\u7EE9\u4FDD\u5B58\u5728\u672C\u8BBE\u5907\u4E0A\u3002", ja: "40 \u5217\u3092\u3067\u304D\u308B\u3060\u3051\u901F\u304F\u6D88\u305D\u3046\u3002\u30D9\u30B9\u30C8\u30BF\u30A4\u30E0\u306F\u3053\u306E\u7AEF\u672B\u306B\u4FDD\u5B58\u3055\u308C\u307E\u3059\u3002", it: "Elimina 40 righe il pi\xF9 veloce possibile. Il tuo tempo migliore resta su questo dispositivo." },
       "help.dailyT": { ru: "\u0417\u0430\u0434\u0430\u0447\u0430 \u0434\u043D\u044F", en: "Daily seed", uk: "\u0417\u0430\u0432\u0434\u0430\u043D\u043D\u044F \u0434\u043D\u044F", de: "Tagesaufgabe", fr: "D\xE9fi du jour", es: "Reto diario", pt: "Desafio di\xE1rio", tr: "G\xFCnl\xFCk g\xF6rev", zh: "\u6BCF\u65E5\u6311\u6218", ja: "\u30C7\u30A4\u30EA\u30FC\u30B7\u30FC\u30C9", it: "Sfida del giorno" },
@@ -2787,6 +2809,17 @@ at init and on every language switch. -->
     S.autoMode = false;
     S.slideMode = false;
     S.anim = null;
+    function assistDefaultOn() {
+      try {
+        if (localStorage.getItem("zellAssist") === "0") return false;
+      } catch (e) {
+      }
+      return true;
+    }
+    if (assistDefaultOn()) {
+      S.autoMode = true;
+      S.slideMode = true;
+    }
     let tween = null;
     S.pendingLock = null;
     S.manualRot = false;
@@ -4027,13 +4060,13 @@ at init and on every language switch. -->
       }
       raf = requestAnimationFrame(loop);
       const dtReal = t2 - S.lastTime;
-      S.acc += Math.min(dtReal, 250);
+      S.acc += Math.min(dtReal, 250) * 3;
       S.lastTime = t2;
       let stepped = false;
-      while (S.acc >= SIM_DT2) {
+      while (S.acc >= 50) {
         simStep2(SIM_DT2);
         drainEvents();
-        S.acc -= SIM_DT2;
+        S.acc -= 50;
         stepped = true;
       }
       if (stepped || S.renderFlag || S.paused || S.itemTarget) {
@@ -4171,11 +4204,16 @@ at init and on every language switch. -->
       bestDirty = true;
     }
     function toggleAssist() {
+      if (S.replaying) return;
       const on = !(assistActive() || slideActive());
       S.autoMode = on;
       S.slideMode = on;
       logAct2("A");
       logAct2("V");
+      try {
+        localStorage.setItem("zellAssist", on ? "1" : "0");
+      } catch (e) {
+      }
       syncAssistUI();
       bestDirty = true;
     }
@@ -4729,6 +4767,7 @@ at init and on every language switch. -->
     lang = resolveLang();
     applyI18n();
     applyOptsUI();
+    syncAssistUI();
     applyThemeParams(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.themeParams);
     fit();
     draw();
