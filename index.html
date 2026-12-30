@@ -2183,7 +2183,16 @@ at init and on every language switch. -->
             S.cur.m.forEach((row, y) => row.forEach((v, x) => {
               if (v && S.cur.y + y >= 0) cells.push({ x: S.cur.x + x, y: S.cur.y + y, c: S.cur.c });
             }));
-            rwFeed.push({ cells, rows: full.slice() });
+            let traj = null;
+            if (rwTrajCur && rwTrajCur.ref === S.cur) {
+              const lastP = rwTrajCur.poses[rwTrajCur.poses.length - 1];
+              if (!lastP || lastP.x !== S.cur.x || lastP.y !== S.cur.y) {
+                rwTrajCur.poses.push({ x: S.cur.x, y: S.cur.y, cells });
+              }
+              traj = rwTrajCur.poses.length >= 2 ? rwTrajCur.poses : null;
+              rwTrajCur = null;
+            }
+            rwFeed.push({ cells, rows: full.slice(), traj });
             if (rwFeed.length > 8) rwFeed.shift();
           }
           if (FX) {
@@ -2453,6 +2462,48 @@ at init and on every language switch. -->
     };
     let rwAnim = null;
     const rwFeed = [];
+    const RW_TRAJ_MAX = 256;
+    let rwTrajCur = null;
+    function rwTrajCells(c) {
+      const cells = [];
+      c.m.forEach((row, y) => row.forEach((v, x) => {
+        if (v && c.y + y >= 0) cells.push({ x: c.x + x, y: c.y + y, c: c.c });
+      }));
+      return cells;
+    }
+    function rwTrajStep() {
+      const c = S.cur;
+      if (!c) {
+        rwTrajCur = null;
+        return;
+      }
+      if (rwTrajCur && rwTrajCur.ref !== c) rwTrajCur = null;
+      if (!rwTrajCur) rwTrajCur = { ref: c, lastX: c.x, lastY: c.y, lastM: c.m, poses: [] };
+      if (rwTrajCur.poses.length === 0 || c.x !== rwTrajCur.lastX || c.y !== rwTrajCur.lastY || c.m !== rwTrajCur.lastM) {
+        if (rwTrajCur.poses.length < RW_TRAJ_MAX) {
+          rwTrajCur.poses.push({ x: c.x, y: c.y, cells: rwTrajCells(c) });
+          rwTrajCur.lastX = c.x;
+          rwTrajCur.lastY = c.y;
+          rwTrajCur.lastM = c.m;
+        }
+      }
+    }
+    function rwPlaying() {
+      return !!(FX && rwAnim && performance.now() - rwAnim.t0 < rwAnim.dur);
+    }
+    let rwScore = null;
+    function rwScoreTick() {
+      if (!rwScore) return;
+      const el = document.getElementById("score");
+      if (!el) return;
+      if (rwPlaying()) {
+        const p = Math.min(1, Math.max(0, (performance.now() - rwScore.t0) / rwScore.dur));
+        el.textContent = String(Math.round(rwScore.from + (rwScore.to - rwScore.from) * p));
+      } else {
+        rwScore = null;
+        el.textContent = String(S.score);
+      }
+    }
     function fxDbg() {
       return Object.assign({}, fx.dbg);
     }
@@ -2553,7 +2604,9 @@ at init and on every language switch. -->
       fx.refuseFx.t0 = 0;
       fx.rewindFx.t0 = 0;
       rwAnim = null;
+      rwScore = null;
       rwFeed.length = 0;
+      rwTrajCur = null;
       if (rewindClockEl && rewindClockEl.classList) {
         rewindClockEl.classList.add("hidden");
         rewindClockEl.classList.remove("rw-anim");
@@ -4332,11 +4385,30 @@ at init and on every language switch. -->
                 cell(bctx, uc.x * CELL, (rc.r - 1) * CELL + (1 - e2) * CELL, uc.c, CELL, 0.55);
               }
             }
-            for (const fc of pc.cells) {
-              const q3 = (lt - 240) / 460;
-              if (q3 <= 0 || q3 >= 1) continue;
-              const y0 = fc.y * CELL;
-              cell(bctx, fc.x * CELL, y0 - q3 * q3 * (y0 + 1.6 * CELL), fc.c, CELL, 0.95 - 0.4 * q3);
+            if (pc.traj) {
+              const q3 = (lt - 200) / RW_TRAJ_MS;
+              if (q3 > 0 && q3 < 1) {
+                const poses = pc.traj;
+                const n = poses.length;
+                const idxF = q3 * (n - 1);
+                const i0 = Math.min(n - 1, Math.floor(idxF));
+                const fr = idxF - i0;
+                const pa = poses[n - 1 - i0];
+                const pb = poses[n - 1 - Math.min(n - 1, i0 + 1)];
+                const ax = pa.x + (pb.x - pa.x) * fr;
+                const ay = pa.y + (pb.y - pa.y) * fr;
+                const alpha = q3 > 0.85 ? 0.95 * (1 - (q3 - 0.85) / 0.15) : 0.95;
+                for (const fc of pa.cells) {
+                  cell(bctx, (ax + (fc.x - pa.x)) * CELL, (ay + (fc.y - pa.y)) * CELL, fc.c, CELL, alpha);
+                }
+              }
+            } else {
+              for (const fc of pc.cells) {
+                const q3 = (lt - 240) / 460;
+                if (q3 <= 0 || q3 >= 1) continue;
+                const y0 = fc.y * CELL;
+                cell(bctx, fc.x * CELL, y0 - q3 * q3 * (y0 + 1.6 * CELL), fc.c, CELL, 0.95 - 0.4 * q3);
+              }
             }
           }
         }
@@ -4387,14 +4459,21 @@ at init and on every language switch. -->
       const dtReal = t2 - S.lastTime;
       S.acc += Math.min(dtReal, 250) * 3;
       S.lastTime = t2;
+      const frozen = rwPlaying();
       let stepped = false;
-      while (S.acc >= 50) {
-        simStep2(SIM_DT2);
-        drainEvents();
-        S.acc -= 50;
-        stepped = true;
+      if (frozen) {
+        S.acc = 0;
+      } else {
+        while (S.acc >= 50) {
+          simStep2(SIM_DT2);
+          rwTrajStep();
+          drainEvents();
+          S.acc -= 50;
+          stepped = true;
+        }
       }
-      if (stepped || S.renderFlag || S.paused || S.itemTarget) {
+      rwScoreTick();
+      if (stepped || S.renderFlag || S.paused || S.itemTarget || frozen) {
         S.renderFlag = false;
         fxUpdate(dtReal);
         draw();
@@ -4605,6 +4684,7 @@ at init and on every language switch. -->
         rewindFlowTap();
         return;
       }
+      if (rwPlaying()) return;
       if (S.itemTarget && S.running && !S.paused && !S.gameOver) {
         switch (e.code) {
           case "ArrowLeft":
@@ -4669,6 +4749,7 @@ at init and on every language switch. -->
       const k = btn.dataset.k;
       btn.addEventListener("pointerdown", (e) => {
         e.preventDefault();
+        if (rwPlaying()) return;
         if (k === "hold" && (!S.running || S.paused || S.gameOver || S.anim)) {
           ringHoldDeny();
           return;
@@ -4686,7 +4767,7 @@ at init and on every language switch. -->
     });
     const gs = { id: null, lastX: 0, lastY: 0, anchorX: 0, anchorY: 0, t0: 0, travel: 0 };
     function gsGuard() {
-      return !S.running || S.paused || S.gameOver || S.anim || !!S.itemTarget;
+      return !S.running || S.paused || S.gameOver || S.anim || rwPlaying() || !!S.itemTarget;
     }
     function gsCell() {
       const r = boardCv.getBoundingClientRect && boardCv.getBoundingClientRect();
@@ -4903,6 +4984,7 @@ at init and on every language switch. -->
         if (ringDepth(S) < 2) return { ok: false, reason: "no-history" };
         if (!buyRewindCharge(S, { walletSpend })) return { ok: false, reason: "buy-denied" };
       }
+      const scorePre = S.score;
       const ok = rewind(S, { setDirty: (v) => {
         bestDirty = v;
       } }, n);
@@ -4912,6 +4994,8 @@ at init and on every language switch. -->
         walletFlushSave();
         fxRewind();
         rwStartAnim(n);
+        rwScore = rwAnim ? { from: scorePre, to: S.score, t0: rwAnim.t0, dur: rwAnim.dur } : null;
+        rwScoreTick();
       }
       return { ok };
     }
@@ -5116,6 +5200,7 @@ at init and on every language switch. -->
     const railBombEl = document.getElementById("railBomb");
     const railCutterEl = document.getElementById("railCutter");
     function railTap(kind) {
+      if (rwPlaying()) return;
       const out = railTapSim(S, kind, logAct2, {
         itemPrice: itemPrice2,
         itemCap: ITEM_CAP,
@@ -5193,6 +5278,7 @@ at init and on every language switch. -->
     }
     const RW_STAGGER = 340;
     const RW_TAIL = 780;
+    const RW_TRAJ_MS = 480;
     function rwStartAnim(depth) {
       if (!FX) {
         rwAnim = null;
@@ -5221,7 +5307,7 @@ at init and on every language switch. -->
           if (r < 0 || r >= ROWS) continue;
           rowCells.push({ r, cells: kindsOf(post[r]), up: r >= 1 ? kindsOf(post[r - 1]) : [] });
         }
-        pieces.push({ t: (places.length - 1 - i) * RW_STAGGER, cells: p.cells, rows: p.rows, rowCells });
+        pieces.push({ t: (places.length - 1 - i) * RW_STAGGER, cells: p.cells, rows: p.rows, rowCells, traj: p.traj && p.traj.length >= 2 ? p.traj : null });
       }
       rwAnim = { t0: performance.now(), dur: (pieces.length - 1) * RW_STAGGER + RW_TAIL, pieces };
     }
