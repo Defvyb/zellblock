@@ -258,10 +258,11 @@
   scales the canvas inside it (zero scroll; the board is never covered). */
   .item-rail { display: flex; flex-direction: column; flex: none; gap: 8px; width: 50px; min-width: 0; }
   /* PLAYTEST FIX RUN (2026-12-06, MINOR 8): the rail is the only UNSCALED
-  element - fit() scales just the board. Two 58px buttons + 8px gap = 124px
-  clip on short viewports (~360x300 landscape phone) with overflow:hidden and
-  no recovery. A height media query shrinks the buttons so the column fits:
-  2x40+8 = 88px. Width/tap-order/DOM untouched (zero-scroll invariant). */
+  element - fit() scales just the board. 58px buttons + 8px gaps clip on short
+  viewports (~360x300 landscape phone) with overflow:hidden and no recovery. A
+  height media query shrinks the buttons so the column fits: 3x40+2x8 = 136px
+  (TT2 grew the rail to three buttons - bomb/cutter/rewind - the CLASS-based
+  rule covers the new one). Width/tap-order/DOM untouched (zero-scroll). */
   @media (max-height: 420px) {
     .item-rail .rail-btn { height: 40px; }
   }
@@ -281,12 +282,20 @@
     background: linear-gradient(165deg, #b98a1c, #856114 55%, #5c430e);
     border-color: #d9ab33; color: #fff3d1;
   }
+  /* TT2 (owner ruling 2026-12-30: «кнопка << не внизу а рядом с бомбами»): the
+  rewind charge button joins the rail BESIDE the bombs - bonus family, cool
+  indigo (time). Same .rail-btn sizing + the SAME absolute badge/price overlays:
+  zero layout shift, zero scroll (invariants untouched). */
+  #railRewind {
+    background: linear-gradient(165deg, #5b4bc4, #3d3390 55%, #2a2364);
+    border-color: #7a6ce0; color: #e6e2ff;
+  }
   .rail-btn:active { opacity: 1; transform: scale(0.95); filter: brightness(1.3); }
   /* deny flash: a refused item press (empty board / no funds) lights the button
   red briefly. The id-specific warm gradients outrank .rail-btn.deny on
   specificity, so the deny state repeats the border at id level. */
   .rail-btn.deny { border-color: #ff5470; box-shadow: 0 0 0 2px rgba(255, 84, 112, .55); opacity: 1; }
-  #railBomb.deny, #railCutter.deny { border-color: #ff5470; }
+  #railBomb.deny, #railCutter.deny, #railRewind.deny { border-color: #ff5470; }
   .rail-badge {
     position: absolute; top: -5px; right: -5px; min-width: 17px; height: 17px; padding: 0 3px;
     border-radius: 9px; background: var(--accent); color: #06281f;
@@ -314,6 +323,36 @@
     border-radius: 7px; background: rgba(26, 31, 53, .85); color: var(--text);
     border: 1px solid var(--line); pointer-events: none; opacity: .9; white-space: nowrap;
   }
+  /* TT3 §7 (time travel): the rewind clock overlay. TRANSIENT FX picture -
+  absolute inside .boardwrap, pointer-events OFF (it can never intercept a tap
+  or shift layout: zero-scroll invariant). The spin is keyed by .rw-anim,
+  which shell.js adds ONLY under FX>0: MAIN mode gets the backwards-spinning
+  hands ANIMATION (owner 2026-12-30: «стрелки пусть будет не статичная иконка
+  а анимация» - never a static picture while animations are enabled); FX=0 /
+  prefers-reduced-motion never gets the class -> the SAME icon stays a
+  motionless picture (owner final 2026-12-30: «Нет, им — неподвижная
+  картинка»). Negative rotation = counter-clockwise = reverse playback. */
+  .rewind-clock {
+    position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    z-index: 10; pointer-events: none; line-height: 1;
+  }
+  .rw-face {
+    position: relative; width: 76px; height: 76px; border-radius: 50%;
+    background: rgba(18, 20, 40, .85); border: 3px solid #7a6ce0;
+  }
+  .rw-hand {
+    position: absolute; left: 50%; bottom: 50%; transform-origin: 50% 100%;
+    border-radius: 2px; background: #cfc6ff;
+  }
+  .rw-hand-h { width: 4px; height: 20px; margin-left: -2px; }
+  .rw-hand-m { width: 3px; height: 28px; margin-left: -1.5px; }
+  .rw-pin {
+    position: absolute; left: 50%; top: 50%; width: 6px; height: 6px;
+    margin: -3px 0 0 -3px; border-radius: 50%; background: #7a6ce0;
+  }
+  @keyframes rw-spin-back { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
+  .rewind-clock.rw-anim .rw-hand-m { animation: rw-spin-back 900ms linear infinite; }
+  .rewind-clock.rw-anim .rw-hand-h { animation: rw-spin-back 2700ms linear infinite; }
 </style>
 </head>
 <body>
@@ -390,6 +429,20 @@
         <span id="walletWarnOv" class="wallet-warn hidden">wallet not persisted on this device</span>
       </div>
     </div>
+    <!-- TT3 §7 (owner spec 2026-12-12 + FINAL clock ruling 2026-12-30): the
+    rewind clock overlay. shell.js shows it for ~1.5s on a rewind: MAIN mode
+    (FX>0) adds .rw-anim -> the hands SPIN BACKWARDS (animation, never a
+    static picture); FX=0 / prefers-reduced-motion -> the SAME icon stays a
+    motionless picture («Нет, им — неподвижная картинка»). Transient,
+    pointer-events:none, absolute inside .boardwrap (never covers the board
+    persistently, zero-scroll invariant). -->
+    <div id="rewindClock" class="rewind-clock hidden" aria-hidden="true">
+      <div class="rw-face">
+        <div class="rw-hand rw-hand-h"></div>
+        <div class="rw-hand rw-hand-m"></div>
+        <div class="rw-pin"></div>
+      </div>
+    </div>
   </div>
   <!-- items v2 (relocated AGAIN by the owner layout wave 2026-12-06, verbatim:
   «само игровое поле ... можно подвинуть в сторону чтобы сбоку были места для
@@ -403,6 +456,13 @@
   <div id="itemRail" class="item-rail">
     <button id="railBomb" class="rail-btn" aria-label="Bomb">&#128163;<span id="railBombCount" class="rail-badge">0</span><span id="railBombPrice" class="rail-price">1500</span></button>
     <button id="railCutter" class="rail-btn" aria-label="Cutter">&#9986;<span id="railCutterCount" class="rail-badge">0</span><span id="railCutterPrice" class="rail-price">4000</span></button>
+    <!-- TT2 (owner ruling 2026-12-30, verbatim: «кнопка << не внизу а рядом с
+    бомбами»): the rewind button lives HERE, beside the bombs - NOT in the
+    bottom bar. Badge = charges held; price tag = the knob price, visible
+    BEFORE the tap (owner honesty rule). One tap, NO menu (bonus invariant):
+    a ready charge rewinds; 0 charges auto-buy one at the knob price; wallet
+    short / cap reached -> deny flash + the reason flashes on the price tag. -->
+    <button id="railRewind" class="rail-btn" aria-label="Rewind">&#9194;<span id="railRewindCount" class="rail-badge">0</span><span id="railRewindPrice" class="rail-price">500</span></button>
   </div>
   </div>
 </main>
@@ -485,6 +545,12 @@ at init and on every language switch. -->
     <p id="helpDaily">Everyone gets the same piece sequence today. Your board and your local best are your own.</p>
     <h3 id="helpItemsT">Items</h3>
     <p id="helpItems">Points you earn fill the wallet. Before a run, spend them in the loadout (bomb, cutter - each with a per-run cap). During the run, tap an item to activate it; a teal preview shows exactly what it removes. Items change the board only - they never score.</p>
+    <!-- TT4 (time travel): the rewind explainer - the {pieces}/{cap} numbers
+    are injected by applyI18n from the KNOBS (same clamps play.js applies), so
+    a playtest rebalance never leaves stale help text; the charge price lives
+    on the rail button (TT2). Same t()-backed pattern as every other section. -->
+    <h3 id="helpRewindT">Rewind</h3>
+    <p id="helpRewind">Rolls the run back {pieces} pieces. Charges are bought with coins (price on the button), up to {cap} per run. A rewind does NOT refund charge buys - coins spent on charges stay spent.</p>
     <h3 id="helpControlsT">Controls</h3>
     <p id="helpControls">Touch: drag left/right to move, pull down for soft drop, tap the board to rotate. Keys: Left/Right move, Up or X rotate, Z rotate back, Down soft drop, Space hard drop, C hold, P pause, R restart, A = AUTO, V = SLIDE.</p>
     <h3 id="helpScoringT">Scoring depth</h3>
@@ -569,7 +635,17 @@ at init and on every language switch. -->
     streakFreezeCost: 750,
     streakFreezeCap: 3,
     streakBonus7: 700,
-    milestoneEvery: 7
+    milestoneEvery: 7,
+    // TIME TRAVEL (TT2, TT-CONTEXT §8): charges are bought with coins DURING
+    // the run (owner: «монеты + кап на ран»). rewindPieces = the depth per
+    // rewind (owner: 4-5 pieces, clamped 1..6 in play.js); rewindChargePrice =
+    // coins per charge; rewindChargeCap = the hard per-run buy cap. Defaults
+    // are STARTING points - the playtest cycle balances them. play.js reads
+    // them with identical fallbacks, so registering changes nothing until the
+    // tuner touches them (F19 resetKnobs resets these per run too).
+    rewindPieces: 5,
+    rewindChargePrice: 500,
+    rewindChargeCap: 5
   });
   var KNOB_BOUNDS = Object.freeze({
     wClear: [0, 20],
@@ -593,7 +669,11 @@ at init and on every language switch. -->
     streakFreezeCost: [250, 3e3],
     streakFreezeCap: [1, 5],
     streakBonus7: [0, 3e3],
-    milestoneEvery: [3, 14]
+    milestoneEvery: [3, 14],
+    // TT2: the tuner stays inside the owner's clamps (pieces 1..6 per play.js)
+    rewindPieces: [1, 6],
+    rewindChargePrice: [100, 2e3],
+    rewindChargeCap: [1, 10]
   });
   function createKnobs(overrides) {
     const next = Object.assign({}, KNOBS);
@@ -1519,7 +1599,21 @@ at init and on every language switch. -->
       case "X":
         h.cancelItemTarget();
         break;
+      // TT1 (§5): the rewind family. "P" = one charge bought at the knob price
+      // (price implicit - the knob read is the single source); "R:<n>" = a
+      // rewind of n pieces. NOTE the bare "R" above is move(1) - the R-family
+      // entry ALWAYS carries the ":<depth>" suffix, so the two never collide.
+      // Both handlers are injected (h.buyCharge/h.rewind): the shell REPLAY_HOOKS
+      // and the kernel headlessHooks twin the SAME play.js cores live on.
+      case "P":
+        h.buyCharge();
+        break;
       default: {
+        const rm = /^R:(\d+)$/.exec(code);
+        if (rm) {
+          h.rewind(Number(rm[1]));
+          break;
+        }
         const um = /^(U|q):(bomb|cutter)$/.exec(code);
         if (um) {
           if (um[1] === "U") h.useItem(um[2]);
@@ -1575,6 +1669,7 @@ at init and on every language switch. -->
           break;
         }
         applyCode(code, h);
+        if (/^R:\d+$/.test(code)) target = S.lastLogTick;
       }
       if (!unsettled) {
         let guard = 0;
@@ -1788,6 +1883,9 @@ at init and on every language switch. -->
     S.itemTarget = null;
     S.itemCursor = null;
     S.manualRot = false;
+    S.rewindCharges = 0;
+    S.rewindBuys = 0;
+    S.rewindUsed = false;
   }
   function start(S, h) {
     S.runStartRng = S.rngState;
@@ -1801,6 +1899,7 @@ at init and on every language switch. -->
     h.updateItemUi();
     S.logSeed = S.seed;
     S.actLog = [];
+    clearSnapRing(S);
     S.runStartAuto = S.autoMode;
     S.runStartSlide = S.slideMode;
     S.runStartHold = h.getHold();
@@ -1810,10 +1909,10 @@ at init and on every language switch. -->
     S.preLog = S.pendingBuys;
     S.pendingBuys = [];
     h.fxReset();
+    S.running = true;
     spawn3(S, h);
     h.onScore();
     h.startUi();
-    S.running = true;
     h.startLoop();
   }
   function startSprint(S, nLines, h) {
@@ -1866,6 +1965,7 @@ at init and on every language switch. -->
       return;
     }
     h.setDirty(true);
+    pushSnapRing(S);
   }
   function curBest(S, h) {
     if (h.getDirty()) {
@@ -1954,6 +2054,93 @@ at init and on every language switch. -->
     h.onScore();
     S.anim = null;
     spawn3(S, h);
+  }
+  function snapshotState(S) {
+    const snap = {};
+    for (const key of Object.keys(S)) {
+      snap[key] = structuredClone(S[key]);
+    }
+    return snap;
+  }
+  function restoreState(S, snap) {
+    for (const key of Object.keys(snap)) {
+      S[key] = structuredClone(snap[key]);
+    }
+  }
+  var REWIND_RING_MAX = 6;
+  var rewindRings = /* @__PURE__ */ new WeakMap();
+  function pushSnapRing(S) {
+    let ring = rewindRings.get(S);
+    if (!ring) {
+      ring = [];
+      rewindRings.set(S, ring);
+    }
+    ring.push({ snap: snapshotState(S), logLen: S.actLog.length });
+    if (ring.length > REWIND_RING_MAX) ring.shift();
+  }
+  function clearSnapRing(S) {
+    rewindRings.set(S, []);
+  }
+  function ringDepth(S) {
+    const r = rewindRings.get(S);
+    return r ? r.length : 0;
+  }
+  var REWIND_PIECES_DEFAULT = 5;
+  var REWIND_PRICE_DEFAULT = 500;
+  var REWIND_CAP_DEFAULT = 5;
+  function rewindPieces() {
+    const v = knob("rewindPieces");
+    return Number.isFinite(v) ? Math.max(1, Math.min(6, Math.floor(v))) : REWIND_PIECES_DEFAULT;
+  }
+  function rewindPrice() {
+    const v = knob("rewindChargePrice");
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : REWIND_PRICE_DEFAULT;
+  }
+  function rewindCap() {
+    const v = knob("rewindChargeCap");
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : REWIND_CAP_DEFAULT;
+  }
+  function rewindChargePrice() {
+    return rewindPrice();
+  }
+  function buyRewindCharge(S, h) {
+    if (!S.running) return false;
+    if (S.rewindCharges >= 1) return false;
+    if (S.rewindBuys >= rewindCap()) return false;
+    const price = rewindPrice();
+    if (!h.walletSpend(price, "rewind")) return false;
+    logAct(S, "P");
+    S.rewindCharges += 1;
+    S.rewindBuys += 1;
+    return true;
+  }
+  function rewind(S, h, depth) {
+    if (!S.running) return false;
+    if (!(S.rewindCharges >= 1)) return false;
+    const ring = rewindRings.get(S);
+    if (!ring || ring.length < 2) return false;
+    const want = Number.isFinite(Number(depth)) ? Math.floor(Number(depth)) : rewindPieces();
+    const d = Math.max(1, Math.min(want, ring.length - 1));
+    const target = ring[ring.length - 1 - d];
+    const winEntries = S.actLog.slice(target.logLen);
+    logAct(S, "R:" + d);
+    const keepLog = S.actLog;
+    restoreState(S, target.snap);
+    S.actLog = keepLog;
+    const price = rewindPrice();
+    for (const e of winEntries) {
+      if (/(^|:)P$/.test(e)) {
+        S.walletPts -= price;
+        S.rewindCharges += 1;
+        S.rewindBuys += 1;
+      } else if (/(^|:)R:\d+$/.test(e)) {
+        S.rewindCharges -= 1;
+      }
+    }
+    S.rewindCharges -= 1;
+    S.rewindUsed = true;
+    h.setDirty(true);
+    return true;
   }
 
   // src/shell.js
@@ -2192,7 +2379,12 @@ at init and on every language switch. -->
         massShake: 0,
         settleWobble: 0,
         refuse: 0,
-        badgeBump: 0
+        badgeBump: 0,
+        // TT3 (time travel): the rewind-FX firing counters - they move ONLY
+        // under FX>0 (the FX=0 static-icon path writes no counters at all),
+        // so the scenario-31/32 "every counter zero" pins cover them too.
+        rewindSweep: 0,
+        rewindClock: 0
       },
       slamFxAt: 0,
       // tetris slam: board punch t0
@@ -2237,8 +2429,12 @@ at init and on every language switch. -->
       // crater shockwave ring (pixel epicenter; own slot, never contends with fx.wave)
       cutFx: { t0: 0, y: 0 },
       // cutter blade line: the confirmed row only
-      refuseFx: { t0: 0, kind: "bomb", x: 0, y: 0 }
+      refuseFx: { t0: 0, kind: "bomb", x: 0, y: 0 },
       // deny flicker at the refused would-be footprint
+      // TT3 (time travel): the rewind tape-rewind sweep - accelerated scanline
+      // streaks racing UP the board (reverse playback). FX>0 only; the slot is
+      // written by fxRewind() and read ONLY by draw(); t0 === 0 means idle.
+      rewindFx: { t0: 0 }
     };
     function fxDbg() {
       return Object.assign({}, fx.dbg);
@@ -2338,6 +2534,11 @@ at init and on every language switch. -->
       fx.bombWave.t0 = 0;
       fx.cutFx.t0 = 0;
       fx.refuseFx.t0 = 0;
+      fx.rewindFx.t0 = 0;
+      if (rewindClockEl && rewindClockEl.classList) {
+        rewindClockEl.classList.add("hidden");
+        rewindClockEl.classList.remove("rw-anim");
+      }
       for (const c of fx.lockCells) c.t0 = 0;
       for (const k in fx.dbg) fx.dbg[k] = 0;
     }
@@ -2475,6 +2676,23 @@ at init and on every language switch. -->
       "touch.drop": { ru: "\u0441\u0431\u0440\u043E\u0441", en: "hard drop", uk: "\u0441\u043A\u0438\u0434\u0430\u043D\u043D\u044F", de: "Harter Drop", fr: "chute imm\xE9diate", es: "ca\xEDda instant\xE1nea", pt: "queda instant\xE2nea", tr: "an\u0131nda d\xFC\u015F\xFC\u015F", zh: "\u786C\u964D", ja: "\u30CF\u30FC\u30C9\u30C9\u30ED\u30C3\u30D7", it: "caduta istantanea" },
       "rail.bomb": { ru: "\u0411\u043E\u043C\u0431\u0430", en: "Bomb", uk: "\u0411\u043E\u043C\u0431\u0430", de: "Bombe", fr: "Bombe", es: "Bomba", pt: "Bomba", tr: "Bomba", zh: "\u70B8\u5F39", ja: "\u30DC\u30E0", it: "Bomba" },
       "rail.cutter": { ru: "\u0420\u0435\u0437\u0430\u043A", en: "Cutter", uk: "\u0420\u0456\u0437\u0430\u043A", de: "Schneider", fr: "Coupeur", es: "Cortador", pt: "Cortador", tr: "Kesici", zh: "\u5207\u5272\u5668", ja: "\u30AB\u30C3\u30BF\u30FC", it: "Taglierino" },
+      // TT2 (time travel, owner ruling 2026-12-30: «the << button is not at the
+      // bottom but next to the bombs»): the rewind rail button + the deny reasons
+      // (the reason flashes on the price tag ~1.5s). ru/en/uk written properly;
+      // the rest follow the starter-set policy disclosed above. Owner text rules:
+      // EN stays short («less text»), the word Tetris never appears.
+      "rail.rewind": { ru: "\u041E\u0442\u043C\u043E\u0442\u043A\u0430", en: "Rewind", uk: "\u0412\u0456\u0434\u043C\u043E\u0442\u043A\u0430", de: "Zur\xFCckspulen", fr: "Rembobiner", es: "Rebobinar", pt: "Rebobinar", tr: "Geri sar", zh: "\u56DE\u9000", ja: "\u30EA\u30A2\u30A6\u30A4\u30F3\u30C9", it: "Riavvolgi" },
+      "rewind.deny.funds": { ru: "\u043C\u0430\u043B\u043E \u043C\u043E\u043D\u0435\u0442", en: "no coins", uk: "\u043D\u0435\u0432\u0430\u0442\u043A\u043E \u043C\u043E\u043D\u0435\u0442", de: "zu wenig M\xFCnzen", fr: "pas assez de coins", es: "monedas insuficientes", pt: "moedas insuficientes", tr: "yeterli coin yok", zh: "\u91D1\u5E01\u4E0D\u8DB3", ja: "\u30B3\u30A4\u30F3\u4E0D\u8DB3", it: "monete insufficiente" },
+      "rewind.deny.cap": { ru: "\u043A\u0430\u043F \u043D\u0430 \u0440\u0430\u043D", en: "run cap", uk: "\u043B\u0456\u043C\u0456\u0442 \u0437\u0430 \u0440\u0430\u043D", de: "Run-Limit", fr: "limite de run", es: "l\xEDmite de run", pt: "limite de run", tr: "run limiti", zh: "\u672C\u5C40\u4E0A\u9650", ja: "\u4ECA\u56DE\u4E0A\u9650", it: "limite di run" },
+      "rewind.deny.history": { ru: "\u043D\u0435\u0447\u0435\u0433\u043E \u043E\u0442\u043C\u0430\u0442\u044B\u0432\u0430\u0442\u044C", en: "no history", uk: "\u043D\u0456\u0447\u043E\u0433\u043E \u0432\u0456\u0434\u043C\u043E\u0442\u0443\u0432\u0430\u0442\u0438", de: "nichts zur\xFCckspulen", fr: "rien \xE0 rembobiner", es: "nada que rebobinar", pt: "nada para rebobinar", tr: "gerile sar\u0131lacak bir \u015Fey yok", zh: "\u6CA1\u6709\u5386\u53F2", ja: "\u6B74\u53F2\u306A\u3057", it: "niente da riavvolgere" },
+      // TT4 (time travel help): the rewind explainer section of the settings
+      // panel (markup: helpRewindT/helpRewind). {pieces}/{cap} are injected by
+      // applyI18n from the KNOBS (same clamps as play.js). Title mirrors
+      // rail.rewind. ru/en/uk written properly; zh/ja via unicode escapes (the
+      // edit pipeline mangles CJK - TT2 precedent); the rest follow the
+      // starter-set policy disclosed above the table.
+      "help.rewindT": { ru: "\u041E\u0442\u043C\u043E\u0442\u043A\u0430", en: "Rewind", uk: "\u0412\u0456\u0434\u043C\u043E\u0442\u043A\u0430", de: "Zur\xFCckspulen", fr: "Rembobiner", es: "Rebobinar", pt: "Rebobinar", tr: "Geri sar", zh: "\u56DE\u9000", ja: "\u30EA\u30A2\u30A6\u30A4\u30F3\u30C9", it: "Riavvolgi" },
+      "help.rewind": { ru: "\u041E\u0442\u043C\u0430\u0442\u044B\u0432\u0430\u0435\u0442 \u0437\u0430\u0431\u0435\u0433 \u043D\u0430 {pieces} \u0444\u0438\u0433\u0443\u0440 \u043D\u0430\u0437\u0430\u0434. \u0417\u0430\u0440\u044F\u0434\u044B \u043F\u043E\u043A\u0443\u043F\u0430\u044E\u0442\u0441\u044F \u0437\u0430 \u043C\u043E\u043D\u0435\u0442\u044B (\u0446\u0435\u043D\u0430 \u043D\u0430 \u043A\u043D\u043E\u043F\u043A\u0435), \u043C\u0430\u043A\u0441\u0438\u043C\u0443\u043C {cap} \u0437\u0430 \u0440\u0430\u043D. \u041C\u043E\u043D\u0435\u0442\u044B \u0437\u0430 \u043A\u0443\u043F\u043B\u0435\u043D\u043D\u044B\u0435 \u0437\u0430\u0440\u044F\u0434\u044B \u043E\u0442\u043C\u043E\u0442\u043A\u0430 \u041D\u0415 \u0432\u043E\u0437\u0432\u0440\u0430\u0449\u0430\u0435\u0442.", en: "Rolls the run back {pieces} pieces. Charges are bought with coins (price on the button), up to {cap} per run. A rewind does NOT refund charge buys - coins spent on charges stay spent.", uk: "\u0412\u0456\u0434\u043C\u043E\u0442\u0443\u0454 \u0437\u0430\u0431\u0456\u0433 \u043D\u0430 {pieces} \u0444\u0456\u0433\u0443\u0440 \u043D\u0430\u0437\u0430\u0434. \u0417\u0430\u0440\u044F\u0434\u0438 \u043A\u0443\u043F\u0443\u044E\u0442\u044C\u0441\u044F \u0437\u0430 \u043C\u043E\u043D\u0435\u0442\u0438 (\u0446\u0456\u043D\u0430 \u043D\u0430 \u043A\u043D\u043E\u043F\u0446\u0456), \u043C\u0430\u043A\u0441\u0438\u043C\u0443\u043C {cap} \u0437\u0430 \u0440\u0430\u043D. \u041C\u043E\u043D\u0435\u0442\u0438 \u0437\u0430 \u043A\u0443\u043F\u043B\u0435\u043D\u0456 \u0437\u0430\u0440\u044F\u0434\u0438 \u0432\u0456\u0434\u043C\u043E\u0442\u043A\u0430 \u041D\u0415 \u043F\u043E\u0432\u0435\u0440\u0442\u0430\u0454.", de: "Spult den Run {pieces} Figuren zur\xFCck. Ladungen kauft man mit M\xFCnzen (Preis am Knopf), h\xF6chstens {cap} pro Run. M\xFCnzen f\xFCr gekaufte Ladungen werden NICHT zur\xFCckerstattet.", fr: "Rembobine le run sur {pieces} pi\xE8ces. Les charges s'ach\xE8tent avec des coins (prix sur le bouton), max {cap} par run. Les coins des charges achet\xE9es ne sont PAS rembours\xE9s.", es: "Rebobina {pieces} piezas hacia atr\xE1s. Las cargas se compran con monedas (precio en el bot\xF3n), m\xE1x. {cap} por run. Las monedas de las cargas NO se reembolsan.", pt: "Rebobina {pieces} pe\xE7as da partida. Cargas s\xE3o compradas com moedas (pre\xE7o no bot\xE3o), m\xE1x. {cap} por run. Moedas de cargas N\xC3O s\xE3o reembolsadas.", tr: "Run {pieces} par\xE7a geri sarar. Y\xFCkler coin ile sat\u0131n al\u0131n\u0131r (fiyat d\xFC\u011Fmede), run ba\u015F\u0131na en fazla {cap}. Y\xFCk sat\u0131n alma harcamalar\u0131 GER\u0130 VER\u0130LMEZ.", zh: "\u5F80\u56DE {pieces} \u4E2A\u65B9\u5757\u3002\u5145\u80FD\u7528\u91D1\u5E01\u8D2D\u4E70\uFF08\u4EF7\u683C\u5728\u6309\u94AE\u4E0A\uFF09\uFF0C\u6BCF\u5C40\u6700\u591A {cap} \u6B21\u3002\u8D2D\u4E70\u5145\u80FD\u82B1\u8D39\u7684\u91D1\u5E01\u4E0D\u4F1A\u56E0\u56DE\u9000\u800C\u8FD4\u8FD8\u3002", ja: "\u30EA\u30A2\u30A6\u30A4\u30F3\u30C9\uFF1A {pieces} \u30D4\u30FC\u30B9\u623B\u308A\u307E\u3059\u3002\u30C1\u30E3\u30FC\u30B8\u306F\u30B3\u30A4\u30F3\u3067\u8CFC\u3044\u307E\u3059\uFF08\u4FA1\u683C\u306F\u30DC\u30BF\u30F3\u8868\u793A\uFF09\u30011\u30E9\u30F3\u3067\u6700\u5927 {cap} \u56DE\u307E\u3067\u3002\u30C1\u30E3\u30FC\u30B8\u8CFC\u5165\u306B\u4F7F\u3063\u305F\u30B3\u30A4\u30F3\u306F\u8FD4\u91D1\u3055\u308C\u307E\u305B\u3093\u3002", it: "Riavvolge la partita di {pieces} pezzi. Le cariche si comprano con monete (prezzo sul pulsante), max {cap} per run. Le monete delle cariche acquistate NON vengono rimborsate." },
       // SETTINGS HUB (owner wave 2026-12-06): the "?" pill became the gear, the
       // help sheet became the settings panel. ru/en/uk written properly; the rest
       // are machine-quality (starter-set policy, disclosed above the table).
@@ -2642,6 +2860,9 @@ at init and on every language switch. -->
       setA("tbDrop", "touch.drop");
       setA("railBomb", "rail.bomb");
       setA("railCutter", "rail.cutter");
+      setA("railRewind", "rail.rewind");
+      const rwI18n = g("railRewind");
+      if (rwI18n && "title" in rwI18n) rwI18n.title = t("rail.rewind");
       const stc = g("ovStreakChip");
       if (stc) stc.title = t("streak.title");
       const fb2 = g("ovFreezeBuy");
@@ -2666,6 +2887,13 @@ at init and on every language switch. -->
       setT("helpControls", "help.controls");
       setT("helpScoringT", "help.scoringT");
       setT("helpScoring", "help.scoring");
+      const rwPiecesKnob = knob("rewindPieces");
+      const rwHelpPieces = Number.isFinite(rwPiecesKnob) ? Math.max(1, Math.min(6, Math.floor(rwPiecesKnob))) : 5;
+      const rwCapKnob = knob("rewindChargeCap");
+      const rwHelpCap = Number.isFinite(rwCapKnob) && rwCapKnob > 0 ? Math.floor(rwCapKnob) : 5;
+      setT("helpRewindT", "help.rewindT");
+      const hrw = g("helpRewind");
+      if (hrw) hrw.textContent = t("help.rewind", { pieces: rwHelpPieces, cap: rwHelpCap });
       setT("helpLangT", "help.lang");
       setT("helpOptionsT", "settings.optionsT");
       setT("helpOptions", "settings.options");
@@ -3023,7 +3251,7 @@ at init and on every language switch. -->
       };
     }
     let hapticsOn = true;
-    const hapticDbg = { lock: 0, clear: 0, tetris: 0, gameOver: 0 };
+    const hapticDbg = { lock: 0, clear: 0, tetris: 0, gameOver: 0, rewind: 0 };
     const themeState = { boardBg: "#0a0d1a", accent: "#5eead4", accentBand: "rgba(94,234,212,.13)", source: "default" };
     const miniDpr = Math.min(window.devicePixelRatio || 1, 3);
     const nextSlotsLog = [];
@@ -3418,6 +3646,10 @@ at init and on every language switch. -->
       if (FX && fx.refuseFx.t0) {
         const rt = tNow - fx.refuseFx.t0;
         if (rt < 0 || rt >= 250) fx.refuseFx.t0 = 0;
+      }
+      if (FX && fx.rewindFx.t0) {
+        const st = tNow - fx.rewindFx.t0;
+        if (st < 0 || st >= 1400) fx.rewindFx.t0 = 0;
       }
       if (FX && fx.armAt) {
         const at = tNow - fx.armAt;
@@ -4037,6 +4269,26 @@ at init and on every language switch. -->
           bctx.globalAlpha = 1;
         }
       }
+      if (FX && fx.rewindFx.t0) {
+        const t2 = tNow - fx.rewindFx.t0;
+        if (t2 >= 0 && t2 < 1400) {
+          const q = t2 / 1400;
+          const acc = q * q;
+          const fade = 1 - q;
+          const H = ROWS * CELL;
+          bctx.fillStyle = "#8f7bff";
+          for (let i = 0; i < 5; i++) {
+            const ph = (acc * 1.35 + i * 0.2) % 1;
+            const y = H - ph * H;
+            bctx.globalAlpha = 0.5 * fade * FX;
+            bctx.fillRect(0, y, COLS * CELL, 2);
+          }
+          bctx.globalAlpha = 0.1 * fade * FX;
+          const off = Math.floor(acc * 30) % 8;
+          for (let y = H - off; y > 0; y -= 8) bctx.fillRect(0, y, COLS * CELL, 1);
+          bctx.globalAlpha = 1;
+        }
+      }
       if (S.anim) drawClearAnim();
       if (shook) bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
       if (FX && fxOverlayCv) {
@@ -4059,6 +4311,7 @@ at init and on every language switch. -->
         return;
       }
       raf = requestAnimationFrame(loop);
+      if (rewindDenyT0 && performance.now() - rewindDenyT0 >= 1500) updateRewindPriceTag();
       const dtReal = t2 - S.lastTime;
       S.acc += Math.min(dtReal, 250) * 3;
       S.lastTime = t2;
@@ -4104,6 +4357,7 @@ at init and on every language switch. -->
       else if (kind === "tetris") hf.impactHaptic?.("heavy");
       else if (kind === "clear") hf.impactHaptic?.("medium");
       else if (kind === "lock") hf.impactHaptic?.("light");
+      else if (kind === "rewind") hf.impactHaptic?.("light");
     }
     function hapticsDbgSnap() {
       return Object.assign({}, hapticDbg);
@@ -4263,6 +4517,20 @@ at init and on every language switch. -->
       }
       if (e.code === "KeyV") {
         toggleSlide();
+        return;
+      }
+      if (e.code === "Backspace") {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (S.itemTarget) {
+          if (railRewindEl) flashDeny(railRewindEl);
+          return;
+        }
+        if (!S.running || S.paused || S.gameOver || S.anim) {
+          if (railRewindEl) flashDeny(railRewindEl);
+          return;
+        }
+        rewindFlowTap();
         return;
       }
       if (S.itemTarget && S.running && !S.paused && !S.gameOver) {
@@ -4556,6 +4824,24 @@ at init and on every language switch. -->
       if (!S.running && !S.replaying && S.pendingBuys.length === 0 && S.preBuyWallet === 0) S.preBuyWallet = S.walletPts;
       return buySim(S, kind, n, { walletSpend, ui: updateItemUI, logBuy });
     }
+    function rewindTap(depth) {
+      if (!S.running) return { ok: false, reason: "not-running" };
+      const n = Number.isFinite(Number(depth)) ? Math.max(1, Math.min(6, Math.floor(Number(depth)))) : void 0;
+      if (S.rewindCharges < 1) {
+        if (ringDepth(S) < 2) return { ok: false, reason: "no-history" };
+        if (!buyRewindCharge(S, { walletSpend })) return { ok: false, reason: "buy-denied" };
+      }
+      const ok = rewind(S, { setDirty: (v) => {
+        bestDirty = v;
+      } }, n);
+      if (ok) {
+        updateItemUI();
+        updateHud();
+        walletFlushSave();
+        fxRewind();
+      }
+      return { ok };
+    }
     function itemDefaultCursor2(kind) {
       return itemDefaultCursor(S, kind);
     }
@@ -4669,11 +4955,29 @@ at init and on every language switch. -->
     const railCutterCountEl = document.getElementById("railCutterCount");
     const railBombPriceEl = document.getElementById("railBombPrice");
     const railCutterPriceEl = document.getElementById("railCutterPrice");
+    const railRewindEl = document.getElementById("railRewind");
+    const railRewindCountEl = document.getElementById("railRewindCount");
+    const railRewindPriceEl = document.getElementById("railRewindPrice");
+    const rewindClockEl = document.getElementById("rewindClock");
+    let rewindDenyT0 = 0;
+    let rewindDenyText = "";
+    function updateRewindPriceTag() {
+      if (!railRewindPriceEl) return;
+      if (rewindDenyT0) {
+        if (performance.now() - rewindDenyT0 < 1500) {
+          railRewindPriceEl.textContent = rewindDenyText;
+          return;
+        }
+        rewindDenyT0 = 0;
+      }
+      railRewindPriceEl.textContent = fmtPts(rewindChargePrice());
+    }
     function updateRailPrices() {
       if (railBombPriceEl) railBombPriceEl.textContent = fmtPts(itemPrice2("bomb"));
       if (railCutterPriceEl) railCutterPriceEl.textContent = fmtPts(itemPrice2("cutter"));
+      updateRewindPriceTag();
     }
-    const badgeSnap = { bomb: 0, cutter: 0 };
+    const badgeSnap = { bomb: 0, cutter: 0, rewind: 0, rewindBuys: 0 };
     function updateItemUI() {
       if (sheetWalletEl) sheetWalletEl.textContent = t("ov.wallet") + " " + S.walletPts;
       if (sheetBombLblEl) sheetBombLblEl.textContent = t("ov.bomb") + " " + S.stockB + " \xB7 " + fmtPts(ITEM_COST.bomb);
@@ -4684,11 +4988,16 @@ at init and on every language switch. -->
       if (walletChipEl) walletChipEl.textContent = "\u25C6 " + fmtPts(S.walletPts);
       if (railBombCountEl) railBombCountEl.textContent = String(S.stockB);
       if (railCutterCountEl) railCutterCountEl.textContent = String(S.stockC);
+      if (railRewindCountEl) railRewindCountEl.textContent = String(S.rewindCharges | 0);
       updateRailPrices();
       if (S.running && S.itemTarget === "bomb" && S.stockB < badgeSnap.bomb && railBombCountEl) badgeBump(railBombCountEl);
       if (S.running && S.itemTarget === "cutter" && S.stockC < badgeSnap.cutter && railCutterCountEl) badgeBump(railCutterCountEl);
+      const rwChg = S.rewindCharges | 0, rwBuy = S.rewindBuys | 0;
+      if (S.running && (rwChg !== badgeSnap.rewind || rwBuy > badgeSnap.rewindBuys) && railRewindCountEl) badgeBump(railRewindCountEl);
       badgeSnap.bomb = S.stockB;
       badgeSnap.cutter = S.stockC;
+      badgeSnap.rewind = rwChg;
+      badgeSnap.rewindBuys = rwBuy;
       if (walletWarnOvEl) walletWarnOvEl.classList.toggle("hidden", walletPersistOk);
       if (walletWarnSheetEl) walletWarnSheetEl.classList.toggle("hidden", walletPersistOk);
       updateStreakUI();
@@ -4750,6 +5059,65 @@ at init and on every language switch. -->
     }
     if (railBombEl) railBombEl.addEventListener("click", () => railTap("bomb"));
     if (railCutterEl) railCutterEl.addEventListener("click", () => railTap("cutter"));
+    function showRewindDeny(reason) {
+      if (!railRewindEl) return;
+      flashDeny(railRewindEl);
+      rewindDenyT0 = performance.now();
+      rewindDenyText = reason === "no-history" ? t("rewind.deny.history") : reason === "cap" ? t("rewind.deny.cap") : t("rewind.deny.funds");
+      if (railRewindPriceEl) railRewindPriceEl.textContent = rewindDenyText;
+    }
+    function rewindFlowTap() {
+      if (S.replaying) return;
+      const r = rewindTap();
+      if (r.ok) {
+        fireHaptic("rewind");
+        return;
+      }
+      if (r.reason === "not-running") {
+        flashDeny(railRewindEl);
+        return;
+      }
+      if (r.reason === "buy-denied") {
+        const cap = knob("rewindChargeCap");
+        showRewindDeny(Number.isFinite(cap) && S.rewindBuys >= cap ? "cap" : "funds");
+        return;
+      }
+      showRewindDeny(r.reason);
+    }
+    if (railRewindEl) railRewindEl.addEventListener("click", () => {
+      if (!S.running || S.paused || S.gameOver || S.anim) {
+        flashDeny(railRewindEl);
+        return;
+      }
+      rewindFlowTap();
+    });
+    const REWIND_FX_MS = 1500;
+    let rewindClockGen = 0;
+    function fxRewind() {
+      if (FX) {
+        fx.rewindFx.t0 = performance.now();
+        fx.dbg.rewindSweep++;
+      }
+      const el = rewindClockEl;
+      if (!el || !el.classList) return;
+      const gen = ++rewindClockGen;
+      el.classList.remove("hidden");
+      el.classList.remove("rw-anim");
+      if (FX) {
+        void el.offsetWidth;
+        el.classList.add("rw-anim");
+        fx.dbg.rewindClock++;
+      }
+      const t0 = performance.now();
+      const step = () => {
+        if (gen !== rewindClockGen) return;
+        if (performance.now() - t0 >= REWIND_FX_MS) {
+          el.classList.add("hidden");
+          el.classList.remove("rw-anim");
+        } else requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    }
     const streakChipEl = document.getElementById("ovStreakChip");
     const freezeBuyEl = document.getElementById("ovFreezeBuy");
     const streakWarnOvEl = document.getElementById("streakWarnOv");
@@ -4821,7 +5189,15 @@ at init and on every language switch. -->
       useItem,
       railTap,
       setItemCursor,
-      buy
+      buy,
+      // TT1 (§5): the rewind family - the shell twin of the headlessHooks
+      // entries (applyCode dispatches "P"/"R:<n>" here). STATE-ONLY: the replay
+      // sandbox owns the wallet/UI/persistence beats (walletSave/walletFlushSave
+      // carry their own S.replaying guards).
+      buyCharge: () => buyRewindCharge(S, { walletSpend }),
+      rewind: (d) => rewind(S, { setDirty: (v) => {
+        bestDirty = v;
+      } }, d)
     };
     function replay(log) {
       if (!log || typeof log.seed !== "number" || !Array.isArray(log.log)) return null;
