@@ -2171,6 +2171,14 @@ at init and on every language switch. -->
           const full = ev.data;
           fireHaptic("lock");
           if (full.length) fireHaptic(full.length === 4 ? "tetris" : "clear");
+          if (S.cur) {
+            const cells = [];
+            S.cur.m.forEach((row, y) => row.forEach((v, x) => {
+              if (v && S.cur.y + y >= 0) cells.push({ x: S.cur.x + x, y: S.cur.y + y, c: S.cur.c });
+            }));
+            rwFeed.push({ cells, rows: full.slice() });
+            if (rwFeed.length > 8) rwFeed.shift();
+          }
           if (FX) {
             fxLockSquash();
             if (!full.length) fx.comboN = 0;
@@ -2436,6 +2444,8 @@ at init and on every language switch. -->
       // written by fxRewind() and read ONLY by draw(); t0 === 0 means idle.
       rewindFx: { t0: 0 }
     };
+    let rwAnim = null;
+    const rwFeed = [];
     function fxDbg() {
       return Object.assign({}, fx.dbg);
     }
@@ -2535,6 +2545,8 @@ at init and on every language switch. -->
       fx.cutFx.t0 = 0;
       fx.refuseFx.t0 = 0;
       fx.rewindFx.t0 = 0;
+      rwAnim = null;
+      rwFeed.length = 0;
       if (rewindClockEl && rewindClockEl.classList) {
         rewindClockEl.classList.add("hidden");
         rewindClockEl.classList.remove("rw-anim");
@@ -3651,6 +3663,7 @@ at init and on every language switch. -->
         const st = tNow - fx.rewindFx.t0;
         if (st < 0 || st >= 1400) fx.rewindFx.t0 = 0;
       }
+      if (rwAnim && tNow - rwAnim.t0 >= rwAnim.dur) rwAnim = null;
       if (FX && fx.armAt) {
         const at = tNow - fx.armAt;
         if (at < 0 || at >= 160) fx.armAt = 0;
@@ -4269,6 +4282,42 @@ at init and on every language switch. -->
           bctx.globalAlpha = 1;
         }
       }
+      if (FX && rwAnim) {
+        const el = tNow - rwAnim.t0;
+        if (el >= 0 && el < rwAnim.dur) {
+          for (const pc of rwAnim.pieces) {
+            const lt = el - pc.t;
+            if (lt < 0) continue;
+            for (const rc of pc.rowCells) {
+              for (const rcx of rc.cells) {
+                const q = (lt - 40 - rcx.x * 16) / 360;
+                if (q <= 0 || q >= 1) continue;
+                const e = 1 - Math.pow(1 - q, 3);
+                cell(bctx, rcx.x * CELL, rc.r * CELL - (1 - e) * 1.1 * CELL, rcx.c, CELL, 0.35 + 0.6 * e);
+              }
+              const fq = (lt - 40 - (COLS - 1) * 16 - 360) / 220;
+              if (fq > 0 && fq < 1) {
+                bctx.globalAlpha = 0.4 * (1 - fq) * FX;
+                bctx.fillStyle = "#ffffff";
+                bctx.fillRect(0, rc.r * CELL, COLS * CELL, CELL - 1);
+                bctx.globalAlpha = 1;
+              }
+              for (const uc of rc.up) {
+                const q2 = (lt - 180 - uc.x * 12) / 300;
+                if (q2 <= 0 || q2 >= 1) continue;
+                const e2 = 1 - Math.pow(1 - q2, 3);
+                cell(bctx, uc.x * CELL, (rc.r - 1) * CELL + (1 - e2) * CELL, uc.c, CELL, 0.55);
+              }
+            }
+            for (const fc of pc.cells) {
+              const q3 = (lt - 240) / 460;
+              if (q3 <= 0 || q3 >= 1) continue;
+              const y0 = fc.y * CELL;
+              cell(bctx, fc.x * CELL, y0 - q3 * q3 * (y0 + 1.6 * CELL), fc.c, CELL, 0.95 - 0.4 * q3);
+            }
+          }
+        }
+      }
       if (FX && fx.rewindFx.t0) {
         const t2 = tNow - fx.rewindFx.t0;
         if (t2 >= 0 && t2 < 1400) {
@@ -4839,6 +4888,7 @@ at init and on every language switch. -->
         updateHud();
         walletFlushSave();
         fxRewind();
+        rwStartAnim(n);
       }
       return { ok };
     }
@@ -5117,6 +5167,40 @@ at init and on every language switch. -->
         } else requestAnimationFrame(step);
       };
       requestAnimationFrame(step);
+    }
+    const RW_STAGGER = 340;
+    const RW_TAIL = 780;
+    function rwStartAnim(depth) {
+      if (!FX) {
+        rwAnim = null;
+        return;
+      }
+      const kv = knob("rewindPieces");
+      const knobN = Number.isFinite(kv) ? Math.max(1, Math.min(6, Math.floor(kv))) : 5;
+      const want = Number.isFinite(Number(depth)) ? Math.floor(Number(depth)) : knobN;
+      const d = Math.max(1, Math.min(want, ringDepth(S) - 1));
+      const places = rwFeed.slice(-d);
+      if (!places.length) {
+        rwAnim = null;
+        return;
+      }
+      const post = gridView(S);
+      const kindsOf = (row) => {
+        const out = [];
+        for (let x = 0; x < COLS; x++) if (row && row[x]) out.push({ x, c: row[x] });
+        return out;
+      };
+      const pieces = [];
+      for (let i = places.length - 1; i >= 0; i--) {
+        const p = places[i];
+        const rowCells = [];
+        for (const r of p.rows) {
+          if (r < 0 || r >= ROWS) continue;
+          rowCells.push({ r, cells: kindsOf(post[r]), up: r >= 1 ? kindsOf(post[r - 1]) : [] });
+        }
+        pieces.push({ t: (places.length - 1 - i) * RW_STAGGER, cells: p.cells, rows: p.rows, rowCells });
+      }
+      rwAnim = { t0: performance.now(), dur: (pieces.length - 1) * RW_STAGGER + RW_TAIL, pieces };
     }
     const streakChipEl = document.getElementById("ovStreakChip");
     const freezeBuyEl = document.getElementById("ovFreezeBuy");
