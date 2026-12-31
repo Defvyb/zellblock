@@ -174,6 +174,12 @@
   .opt-lbl { color: var(--text); font-size: 12px; letter-spacing: 1px; font-weight: 700; }
   .opt-toggle { padding: 6px 14px; min-width: 74px; }
   .opt-hint { color: var(--dim); font-size: 10px; line-height: 1.4; margin: 4px 0 0; }
+  /* TT12set (owner 2026-12-31): the rewind tape duration is a real SLIDER row
+  in the SAME Options pattern (label left, control right). The hub body scrolls
+  internally like every other section - the zero-scroll invariant is untouched. */
+  .opt-dur { display: flex; align-items: center; gap: 8px; }
+  .opt-dur input[type="range"] { width: 118px; accent-color: var(--accent); }
+  .opt-durval { color: var(--accent); font-size: 12px; font-weight: 700; min-width: 36px; text-align: right; }
   /* ---- ITEMS V1: pre-run loadout rows (inside the existing overlay) and the
   in-run bottom sheet. The sheet is position:fixed - an overlay PANEL over the
   touch bar; it never enters the document flow, so the zero-scroll invariant
@@ -539,6 +545,15 @@ at init and on every language switch. -->
       <span id="optSideLbl" class="opt-lbl">Bonus rail side</span>
       <button id="optSideBtn" class="pill opt-toggle" aria-label="Bonus rail side">RIGHT</button>
     </div>
+    <!-- TT12set (owner 2026-12-31): rewind tape duration - USER SETTING (not a
+    per-run KNOB), persisted under the same guarded "zellOpts" key as hold/side.
+    Slider 1-10 whole seconds, default 3; the live readout shows the value
+    (e.g. 3.0s). Label + hint are English defaults that applyI18n() re-renders. -->
+    <div class="opt-row">
+      <span id="optDurLbl" class="opt-lbl">Rewind duration</span>
+      <span class="opt-dur"><input type="range" id="optDurRange" min="1" max="10" step="1" value="3" aria-label="Rewind duration"><span id="optDurVal" class="opt-durval">3.0s</span></span>
+    </div>
+    <p id="optDurHint" class="opt-hint">The rewind movie plays back in this many seconds (1-10).</p>
     <p id="helpOptions" class="opt-hint">Hold mode adds the reserve button and box (key C); a run that uses hold counts as item-assisted. The bonus rail sits beside the board - pick its side here; the board shifts to the other side.</p>
     <h3 id="helpModesT">Modes</h3>
     <p id="helpModes">Normal run: play freely. ASSIST: one tap turns the smart stack on - AUTO picks the rotation and resting spot for the column you steer to, SLIDE adds tuck-ins under overhangs. The shadow always shows exactly where the piece will land. SLIDE-only: press V (the pill turns both on together).</p>
@@ -2183,16 +2198,7 @@ at init and on every language switch. -->
             S.cur.m.forEach((row, y) => row.forEach((v, x) => {
               if (v && S.cur.y + y >= 0) cells.push({ x: S.cur.x + x, y: S.cur.y + y, c: S.cur.c });
             }));
-            let traj = null;
-            if (rwTrajCur && rwTrajCur.ref === S.cur) {
-              const lastP = rwTrajCur.poses[rwTrajCur.poses.length - 1];
-              if (!lastP || lastP.x !== S.cur.x || lastP.y !== S.cur.y) {
-                rwTrajCur.poses.push({ x: S.cur.x, y: S.cur.y, cells });
-              }
-              traj = rwTrajCur.poses.length >= 2 ? rwTrajCur.poses : null;
-              rwTrajCur = null;
-            }
-            rwFeed.push({ cells, rows: full.slice(), traj });
+            rwFeed.push({ cells, rows: full.slice() });
             if (rwFeed.length > 8) rwFeed.shift();
           }
           if (FX) {
@@ -2281,6 +2287,7 @@ at init and on every language switch. -->
             fx.dbg.palette++;
           }
         } else if (ev.type === "gameOver") {
+          tapeClear();
           fireHaptic("gameOver");
           if (FX) {
             fx.overAt = performance.now();
@@ -2460,48 +2467,186 @@ at init and on every language switch. -->
       // written by fxRewind() and read ONLY by draw(); t0 === 0 means idle.
       rewindFx: { t0: 0 }
     };
-    let rwAnim = null;
     const rwFeed = [];
-    const RW_TRAJ_MAX = 256;
-    let rwTrajCur = null;
-    function rwTrajCells(c) {
-      const cells = [];
-      c.m.forEach((row, y) => row.forEach((v, x) => {
-        if (v && c.y + y >= 0) cells.push({ x: c.x + x, y: c.y + y, c: c.c });
-      }));
-      return cells;
+    function rwPlaying() {
+      return !!(FX && tapePlay && performance.now() - tapePlay.t0 < tapePlay.dur);
     }
-    function rwTrajStep() {
-      const c = S.cur;
-      if (!c) {
-        rwTrajCur = null;
-        return;
+    const TAPE_CAP = 3e4;
+    const TAPE_PIECES = 7;
+    const TAPE_KIND_CODE = /* @__PURE__ */ new Map();
+    const TAPE_CODE_KIND = /* @__PURE__ */ new Map();
+    ["#22d3ee", "#60a5fa", "#fb923c", "#facc15", "#4ade80", "#c084fc", "#f87171"].forEach((c, i) => {
+      TAPE_KIND_CODE.set(c, i + 1);
+      TAPE_CODE_KIND.set(i + 1, c);
+    });
+    function tapeKindCode(kind) {
+      if (!kind) return 0;
+      let code = TAPE_KIND_CODE.get(kind);
+      if (code === void 0) {
+        code = Math.min(255, TAPE_KIND_CODE.size + 1);
+        TAPE_KIND_CODE.set(kind, code);
+        TAPE_CODE_KIND.set(code, kind);
       }
-      if (rwTrajCur && rwTrajCur.ref !== c) rwTrajCur = null;
-      if (!rwTrajCur) rwTrajCur = { ref: c, lastX: c.x, lastY: c.y, lastM: c.m, poses: [] };
-      if (rwTrajCur.poses.length === 0 || c.x !== rwTrajCur.lastX || c.y !== rwTrajCur.lastY || c.m !== rwTrajCur.lastM) {
-        if (rwTrajCur.poses.length < RW_TRAJ_MAX) {
-          rwTrajCur.poses.push({ x: c.x, y: c.y, cells: rwTrajCells(c) });
-          rwTrajCur.lastX = c.x;
-          rwTrajCur.lastY = c.y;
-          rwTrajCur.lastM = c.m;
+      return code;
+    }
+    const tapeFrames = [];
+    const tapeMarks = [];
+    let tapeCurRef = null;
+    let tapeMismatch = 0;
+    function tapeFrameOf() {
+      const c = S.cur, a = S.anim;
+      const board = new Uint8Array(ROWS * COLS);
+      const ids = new Int32Array(ROWS * COLS);
+      ids.set(S.cells);
+      for (let idx = 0; idx < ROWS * COLS; idx++) {
+        const id = ids[idx];
+        if (id) board[idx] = tapeKindCode(get(S.world, id, "Block").kind);
+      }
+      return {
+        tick: S.simTick,
+        board,
+        // the locked cells ONLY - the active piece rides in `cur` (spec §3.1)
+        ids,
+        cur: c ? { t: c.type, x: c.x, y: c.y, m: c.m.map((r) => r.slice()) } : null,
+        anim: a ? { rows: a.rows.slice(), left: a.ticksLeft, total: Math.ceil(a.dur / SIM_DT2) } : null,
+        score: S.score,
+        lines: S.lines,
+        level: S.level,
+        queue: S.queue.join(""),
+        // the NEXT string
+        holdType: S.holdType
+      };
+    }
+    function tapeSame(f0, f1) {
+      if (f0.score !== f1.score || f0.lines !== f1.lines || f0.level !== f1.level) return false;
+      if (f0.queue !== f1.queue || f0.holdType !== f1.holdType) return false;
+      for (let i = 0; i < f0.board.length; i++)
+        if (f0.board[i] !== f1.board[i] || f0.ids[i] !== f1.ids[i]) return false;
+      const c0 = f0.cur, c1 = f1.cur;
+      if (!!c0 !== !!c1) return false;
+      if (c0) {
+        if (c0.t !== c1.t || c0.x !== c1.x || c0.y !== c1.y) return false;
+        for (let y = 0; y < c0.m.length; y++)
+          for (let x = 0; x < c0.m[y].length; x++)
+            if (c0.m[y][x] !== c1.m[y][x]) return false;
+      }
+      const a0 = f0.anim, a1 = f1.anim;
+      if (!!a0 !== !!a1) return false;
+      if (a0) {
+        if (a0.left !== a1.left || a0.total !== a1.total || a0.rows.length !== a1.rows.length) return false;
+        for (let i = 0; i < a0.rows.length; i++) if (a0.rows[i] !== a1.rows[i]) return false;
+      }
+      return true;
+    }
+    function tapeRecord() {
+      if (!FX || S.replaying || !S.running || !S.world) return;
+      const f = tapeFrameOf();
+      if (tapeFrames.length && tapeSame(tapeFrames[tapeFrames.length - 1], f)) return;
+      tapeFrames.push(f);
+      if (S.cur) {
+        if (S.cur !== tapeCurRef) {
+          tapeMarks.push({ frameIndex: tapeFrames.length - 1 });
+          tapeCurRef = S.cur;
+        }
+      } else {
+        tapeCurRef = null;
+      }
+      if (tapeMarks.length > TAPE_PIECES) {
+        const cut = tapeMarks.length - TAPE_PIECES;
+        const dropTo = tapeMarks[cut].frameIndex;
+        tapeFrames.splice(0, dropTo);
+        tapeMarks.splice(0, cut);
+        for (const m of tapeMarks) m.frameIndex -= dropTo;
+      }
+      if (tapeFrames.length > TAPE_CAP) {
+        const excess = tapeFrames.length - TAPE_CAP;
+        tapeFrames.splice(0, excess);
+        for (const m of tapeMarks) m.frameIndex -= excess;
+        while (tapeMarks.length && tapeMarks[0].frameIndex < 0) tapeMarks.shift();
+      }
+    }
+    function tapeClear() {
+      tapeFrames.length = 0;
+      tapeMarks.length = 0;
+      tapeCurRef = null;
+      tapeMismatch = 0;
+    }
+    let tapePlay = null;
+    function tapeEase(u) {
+      if (u <= 0) return 0;
+      if (u >= 1) return 1;
+      if (u < 0.12) return 0.3 * u;
+      const v = (u - 0.12) / 0.88;
+      if (v < 0.5) return 0.036 + 0.264 * v + 1.532 * v * v;
+      const w = 1 - v;
+      return 1 - 1.796 * w * w;
+    }
+    function tapeFrameFloat(now) {
+      if (!tapePlay) return -1;
+      const u = Math.min(1, Math.max(0, (now - tapePlay.t0) / tapePlay.dur));
+      const p = tapeEase(u);
+      const v = tapePlay.from - p * (tapePlay.from - tapePlay.to);
+      return Math.min(tapePlay.from, Math.max(tapePlay.to, v));
+    }
+    function tapeFrameIndex(now) {
+      const v = tapeFrameFloat(now);
+      return v < 0 ? -1 : Math.round(v);
+    }
+    function tapeMismatchHit() {
+      if (false) console.warn("TT12 tape mismatch");
+      tapeMismatch++;
+    }
+    function tapeFrameMatchesS(f) {
+      const gv = gridView(S);
+      for (let y = 0; y < ROWS; y++) {
+        for (let x = 0; x < COLS; x++) {
+          const kind = gv[y][x];
+          if (f.board[y * COLS + x] !== (kind ? tapeKindCode(kind) : 0)) return false;
         }
       }
+      const c = S.cur;
+      if (!!c !== !!f.cur) return false;
+      if (c) {
+        if (c.type !== f.cur.t || c.x !== f.cur.x || c.y !== f.cur.y) return false;
+        for (let y = 0; y < c.m.length; y++)
+          for (let x = 0; x < c.m[y].length; x++)
+            if (c.m[y][x] !== f.cur.m[y][x]) return false;
+      }
+      return f.score === S.score;
     }
-    function rwPlaying() {
-      return !!(FX && rwAnim && performance.now() - rwAnim.t0 < rwAnim.dur);
+    function tapeStart(depth) {
+      tapePlay = null;
+      tapeCurRef = S.cur;
+      if (!FX) return;
+      const kv = knob("rewindPieces");
+      const knobN = Number.isFinite(kv) ? Math.max(1, Math.min(6, Math.floor(kv))) : 5;
+      const want = Number.isFinite(Number(depth)) ? Math.floor(Number(depth)) : knobN;
+      const d = Math.max(1, Math.min(want, ringDepth(S) - 1));
+      if (tapeMarks.length < d + 1) {
+        tapeMismatchHit();
+        return;
+      }
+      const to = tapeMarks[tapeMarks.length - 1 - d].frameIndex;
+      const frame = tapeFrames[to];
+      if (!frame || !tapeFrameMatchesS(frame)) {
+        tapeMismatchHit();
+        return;
+      }
+      tapePlay = { from: tapeFrames.length - 1, to, t0: performance.now(), dur: optsRewindDurationMs() };
     }
-    let rwScore = null;
-    function rwScoreTick() {
-      if (!rwScore) return;
+    function tapeScoreTick() {
+      if (!tapePlay) return;
       const el = document.getElementById("score");
-      if (!el) return;
-      if (rwPlaying()) {
-        const p = Math.min(1, Math.max(0, (performance.now() - rwScore.t0) / rwScore.dur));
-        el.textContent = String(Math.round(rwScore.from + (rwScore.to - rwScore.from) * p));
+      const lvl = document.getElementById("level");
+      if (FX && performance.now() - tapePlay.t0 < tapePlay.dur) {
+        const f = tapeFrames[tapeFrameIndex(performance.now())];
+        if (!f) return;
+        if (el) el.textContent = String(f.score);
+        if (lvl) lvl.textContent = String(f.level);
       } else {
-        rwScore = null;
-        el.textContent = String(S.score);
+        tapePlay = null;
+        if (el) el.textContent = String(S.score);
+        if (lvl) lvl.textContent = String(S.level);
       }
     }
     function fxDbg() {
@@ -2603,10 +2748,9 @@ at init and on every language switch. -->
       fx.cutFx.t0 = 0;
       fx.refuseFx.t0 = 0;
       fx.rewindFx.t0 = 0;
-      rwAnim = null;
-      rwScore = null;
       rwFeed.length = 0;
-      rwTrajCur = null;
+      tapeClear();
+      tapePlay = null;
       if (rewindClockEl && rewindClockEl.classList) {
         rewindClockEl.classList.add("hidden");
         rewindClockEl.classList.remove("rw-anim");
@@ -2786,6 +2930,13 @@ at init and on every language switch. -->
       // here») became the real Options hint - the key stays, the text is the hold/
       // rail explanation that ships in the markup under the two toggle rows.
       "settings.options": { ru: "\u0420\u0435\u0436\u0438\u043C \u0440\u0435\u0437\u0435\u0440\u0432\u0430 \u0434\u043E\u0431\u0430\u0432\u043B\u044F\u0435\u0442 \u043A\u043D\u043E\u043F\u043A\u0443 \u0438 \u0431\u043E\u043A\u0441 (\u043A\u043B\u0430\u0432\u0438\u0448\u0430 C); \u0438\u0433\u0440\u0430 \u0441 \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u043D\u0438\u0435\u043C \u0440\u0435\u0437\u0435\u0440\u0432\u0430 \u0437\u0430\u0441\u0447\u0438\u0442\u044B\u0432\u0430\u0435\u0442\u0441\u044F \u043A\u0430\u043A \u0438\u0433\u0440\u0430 \u0441 \u0430\u0439\u0442\u0435\u043C\u0430\u043C\u0438. \u041F\u0430\u043D\u0435\u043B\u044C \u0431\u043E\u043D\u0443\u0441\u043E\u0432 \u0441\u0442\u043E\u0438\u0442 \u0441\u0431\u043E\u043A\u0443 \u043E\u0442 \u043F\u043E\u043B\u044F - \u0432\u044B\u0431\u0435\u0440\u0438 \u0435\u0451 \u0441\u0442\u043E\u0440\u043E\u043D\u0443 \u0437\u0434\u0435\u0441\u044C; \u043F\u043E\u043B\u0435 \u0441\u0434\u0432\u0438\u043D\u0435\u0442\u0441\u044F \u043D\u0430 \u0434\u0440\u0443\u0433\u0443\u044E \u0441\u0442\u043E\u0440\u043E\u043D\u0443. \u0426\u0435\u043D\u044B \u0440\u0430\u0441\u0442\u0443\u0442 \u0441\u043E \u0441\u0447\u0451\u0442\u043E\u043C \u0437\u0430\u0431\u0435\u0433\u0430.", en: "Hold mode adds the reserve button and box (key C); a run that uses hold counts as item-assisted. The bonus rail sits beside the board - pick its side here; the board shifts to the other side. Prices rise with your run score.", uk: "\u0420\u0435\u0436\u0438\u043C \u0440\u0435\u0437\u0435\u0440\u0432\u0443 \u0434\u043E\u0434\u0430\u0454 \u043A\u043D\u043E\u043F\u043A\u0443 \u0442\u0430 \u0431\u043E\u043A\u0441 (\u043A\u043B\u0430\u0432\u0456\u0448\u0430 C); \u0433\u0440\u0430 \u0437 \u0432\u0438\u043A\u043E\u0440\u0438\u0441\u0442\u0430\u043D\u043D\u044F\u043C \u0440\u0435\u0437\u0435\u0440\u0432\u0443 \u0437\u0430\u0440\u0430\u0445\u043E\u0432\u0443\u0454\u0442\u044C\u0441\u044F \u044F\u043A \u0433\u0440\u0430 \u0437 \u0430\u0439\u0442\u0435\u043C\u0430\u043C\u0438. \u041F\u0430\u043D\u0435\u043B\u044C \u0431\u043E\u043D\u0443\u0441\u0456\u0432 \u0441\u0442\u043E\u0457\u0442\u044C \u0437\u0431\u043E\u043A\u0443 \u0432\u0456\u0434 \u043F\u043E\u043B\u044F - \u043E\u0431\u0435\u0440\u0438 \u0457\u0457 \u0441\u0442\u043E\u0440\u043E\u043D\u0443 \u0442\u0443\u0442; \u043F\u043E\u043B\u0435 \u043F\u043E\u0441\u0443\u043D\u0435\u0442\u044C\u0441\u044F \u043D\u0430 \u0456\u043D\u0448\u0438\u0439 \u0431\u0456\u043A. \u0426\u0456\u043D\u0438 \u0440\u043E\u0441\u0442\u0443\u0442\u044C \u0437\u0456 \u0441\u0447\u0451\u0442\u0447\u0435\u043C \u0437\u0430\u0431\u0456\u0433\u0443.", de: "Der Haltemodus f\xFCgt Halten-Schaltfl\xE4che und -Box hinzu (Taste C); ein Run mit Halten z\xE4hlt als Item-run. Die Item-Leiste steht neben dem Board - w\xE4hle hier ihre Seite; das Board r\xFCckt zur anderen Seite. Die Preise steigen mit deinem Punktestand im Run.", fr: "Le mode r\xE9serve ajoute le bouton et la bo\xEEte de r\xE9serve (touche C) ; une partie avec r\xE9serve compte comme une partie \xE0 objets. Le rail d'objets se trouve \xE0 c\xF4t\xE9 du plateau - choisis son c\xF4t\xE9 ici ; le plateau se d\xE9cale de l'autre c\xF4t\xE9. Les prix augmentent avec le score de votre partie.", es: "El modo reserva a\xF1ade el bot\xF3n y la caja de reserva (tecla C); una partida con reserva cuenta como partida con objetos. El riel de objetos est\xE1 al lado del tablero: elige su lado aqu\xED; el tablero se desplaza al otro lado. Los precios suben con la puntuaci\xF3n de tu partida.", pt: "O modo reserva adiciona o bot\xE3o e a caixa de reserva (tecla C); uma partida com reserva conta como partida com itens. O trilho de itens fica ao lado do tabuleiro - escolha o lado aqui; o tabuleiro desloca-se para o outro lado. Os pre\xE7os sobem com a pontua\xE7\xE3o da sua partida.", tr: "Yedek modu, yedek d\xFC\u011Fmesini ve kutusunu ekler (C tu\u015Fu); yedek kullan\u0131lan bir oyun e\u015Fyal\u0131 oyun say\u0131l\u0131r. E\u015Fya ray\u0131 tahtan\u0131n yan\u0131nda durur - taraf\u0131n\u0131 burada se\xE7; tahtaya di\u011Fer tarafa kayar. Fiyatlar oyun puan\u0131yla birlikte artar.", zh: "\u6682\u5B58\u6A21\u5F0F\u4F1A\u6DFB\u52A0\u6682\u5B58\u6309\u94AE\u548C\u76D2\u5B50\uFF08C \u952E\uFF09\uFF1B\u4F7F\u7528\u6682\u5B58\u7684\u5BF9\u5C40\u8BA1\u4E3A\u9053\u5177\u5C40\u3002\u9053\u5177\u680F\u4F4D\u4E8E\u68CB\u76D8\u4E00\u4FA7\u2014\u2014\u5728\u8FD9\u91CC\u9009\u62E9\u5B83\u7684\u4F4D\u7F6E\uFF1B\u68CB\u76D8\u4F1A\u79FB\u5411\u53E6\u4E00\u4FA7\u3002\u4EF7\u683C\u4F1A\u968F\u672C\u5C40\u5F97\u5206\u4E0A\u6DA8\u3002", ja: "\u30DB\u30FC\u30EB\u30C9\u30E2\u30FC\u30C9\u306F\u30DB\u30FC\u30EB\u30C9\u30DC\u30BF\u30F3\u3068\u30DC\u30C3\u30AF\u30B9\u3092\u8FFD\u52A0\u3057\u307E\u3059\uFF08C \u30AD\u30FC\uFF09\u3002\u30DB\u30FC\u30EB\u30C9\u3092\u4F7F\u3063\u305F\u5BFE\u5C40\u306F\u30A2\u30A4\u30C6\u30E0\u4F7F\u7528\u5BFE\u5C40\u3068\u3057\u3066\u6570\u3048\u3089\u308C\u307E\u3059\u3002\u30A2\u30A4\u30C6\u30E0\u30D0\u30FC\u306F\u76E4\u306E\u6A2A\u306B\u3042\u308A\u307E\u3059 - \u3053\u3053\u3067\u5074\u3092\u9078\u629E\uFF1B\u76E4\u306F\u53CD\u5BFE\u5074\u306B\u5BC4\u308A\u307E\u3059\u3002\u4FA1\u683C\u306F\u30E9\u30F3\u306E\u30B9\u30B3\u30A2\u3068\u3068\u3082\u306B\u4E0A\u6607\u3057\u307E\u3059\u3002", it: "La modalit\xE0 riserva aggiunge il pulsante e la casella di riserva (tasto C); una partita con riserva conta come partita con oggetti. Il binario degli oggetti sta accanto al tabellone - scegli il lato qui; il tabellone si sposta dall'altra parte. I prezzi aumentano col punteggio della partita." },
+      // TT12set (owner 2026-12-31): the rewind tape duration SETTING - label +
+      // hint for the Options slider row (markup: optDurLbl/optDurRange/optDurVal/
+      // optDurHint). ru/en/uk written properly; zh/ja via unicode escapes (the
+      // edit pipeline mangles CJK - TT2/TT6 precedent); the rewind term mirrors
+      // help.rewindT; the rest follow the starter-set policy disclosed above.
+      "opts.durT": { ru: "\u0414\u043B\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0441\u0442\u044C \u043E\u0442\u043C\u043E\u0442\u043A\u0438", en: "Rewind duration", uk: "\u0422\u0440\u0438\u0432\u0430\u043B\u0456\u0441\u0442\u044C \u0432\u0456\u0434\u043C\u043E\u0442\u043A\u0438", de: "Zur\xFCckspul-Dauer", fr: "Dur\xE9e du rembobinage", es: "Duraci\xF3n del rebobinado", pt: "Dura\xE7\xE3o do rebobinado", tr: "Geri sarma s\xFCresi", zh: "\u56DE\u9000\u65F6\u957F", ja: "\u30EA\u30A2\u30A6\u30A4\u30F3\u30C9\u81EA\u957F", it: "Durata del riavvolgimento" },
+      "opts.durHint": { ru: "\u041E\u0442\u043C\u043E\u0442\u043A\u0430 \u043F\u0440\u043E\u0438\u0433\u0440\u044B\u0432\u0430\u0435\u0442\u0441\u044F \u043D\u0430\u0437\u0430\u0434 \u0437\u0430 \u044D\u0442\u043E \u0447\u0438\u0441\u043B\u043E \u0441\u0435\u043A\u0443\u043D\u0434 (1-10).", en: "The rewind movie plays back in this many seconds (1-10).", uk: "\u0412\u0456\u0434\u043C\u043E\u0442\u043A\u0430 \u0432\u0456\u0434\u0442\u0432\u043E\u0440\u044E\u0454\u0442\u044C\u0441\u044F \u043D\u0430\u0437\u0430\u0434 \u0437\u0430 \u0446\u044E \u043A\u0456\u043B\u044C\u043A\u0456\u0441\u0442\u044C \u0441\u0435\u043A\u0443\u043D\u0434 (1-10).", de: "Die R\xFCcklauf-Wiedergabe dauert so viele Sekunden (1-10).", fr: "La vid\xE9o de rembobinage se joue en ce nombre de secondes (1-10).", es: "La reproducci\xF3n inversa del rebobinado dura estos segundos (1-10).", pt: "A reprodu\xE7\xE3o inversa do rebobinado dura estes segundos (1-10).", tr: "Geri sarma kayd\u0131 bu kadar saniyede oynar (1-10).", zh: "\u56DE\u9000\u64AD\u653E\u65F6\u957F\u4E3A1-10\u79D2", ja: "\u30EA\u30A2\u30A6\u30A4\u30F3\u30C9\u306E\u518D\u751F\u6642\u9593\u306F1-10\u79D2", it: "La riproduzione inversa del riavvolgimento dura questi secondi (1-10)." },
       // OWNER LAYOUT WAVE (2026-12-06): the real Options section (Hold mode +
       // bonus rail side) and the HOLD control button. ru/en/uk written properly;
       // de/fr/es/pt/tr/zh/ja/it are machine-quality (starter-set policy, disclosed
@@ -2987,6 +3138,9 @@ at init and on every language switch. -->
       setT("helpOptions", "settings.options");
       setT("optHoldLbl", "opts.holdT");
       setT("optSideLbl", "opts.sideT");
+      setT("optDurLbl", "opts.durT");
+      setT("optDurHint", "opts.durHint");
+      setA("optDurRange", "opts.durT");
       setA("tbHold", "touch.hold");
       syncOptButtons();
       renderHelpLangs();
@@ -3046,6 +3200,15 @@ at init and on every language switch. -->
     const OPTS_KEY = "zellOpts";
     let holdEnabled = false;
     let railSide = "right";
+    let rewindDurSec = 3;
+    function clampDurSec(v) {
+      const n = Math.round(Number(v));
+      if (!isFinite(n)) return rewindDurSec;
+      return Math.min(10, Math.max(1, n));
+    }
+    function optsRewindDurationMs() {
+      return clampDurSec(rewindDurSec) * 1e3;
+    }
     function optsLoad() {
       try {
         const v = localStorage.getItem(OPTS_KEY);
@@ -3053,13 +3216,14 @@ at init and on every language switch. -->
         const o = JSON.parse(v);
         holdEnabled = !!(o && o.hold);
         railSide = o && o.side === "left" ? "left" : "right";
+        if (o && typeof o.dur === "number" && isFinite(o.dur)) rewindDurSec = clampDurSec(o.dur);
       } catch (e) {
       }
     }
     function optsSave() {
       if (S.replaying) return;
       try {
-        localStorage.setItem(OPTS_KEY, JSON.stringify({ hold: holdEnabled, side: railSide }));
+        localStorage.setItem(OPTS_KEY, JSON.stringify({ hold: holdEnabled, side: railSide, dur: rewindDurSec }));
       } catch (e) {
       }
     }
@@ -3067,6 +3231,7 @@ at init and on every language switch. -->
       const src = o && typeof o === "object" ? o : {};
       if ("hold" in src) holdEnabled = !!src.hold;
       if (src.side === "left" || src.side === "right") railSide = src.side;
+      if ("dur" in src) rewindDurSec = clampDurSec(src.dur);
       if (!holdEnabled) S.holdType = null;
       optsSave();
       applyOptsUI();
@@ -3087,6 +3252,10 @@ at init and on every language switch. -->
       }
       const sb = document.getElementById("optSideBtn");
       if (sb) sb.textContent = "\u21C4 " + t(railSide === "left" ? "opt.left" : "opt.right");
+      const dr = document.getElementById("optDurRange");
+      if (dr && "value" in dr) dr.value = String(rewindDurSec);
+      const dv = document.getElementById("optDurVal");
+      if (dv) dv.textContent = rewindDurSec.toFixed(1) + "s";
     }
     function applyOptsUI() {
       const pa = document.getElementById("playArea");
@@ -3104,6 +3273,13 @@ at init and on every language switch. -->
       setOpts({ hold: !holdEnabled });
     });
     if (optSideBtnEl && optSideBtnEl.addEventListener) optSideBtnEl.addEventListener("click", () => setOpts({ side: railSide === "right" ? "left" : "right" }));
+    const optDurRangeEl = document.getElementById("optDurRange");
+    if (optDurRangeEl && optDurRangeEl.addEventListener) optDurRangeEl.addEventListener("input", () => {
+      rewindDurSec = clampDurSec(optDurRangeEl.value);
+      const dv = document.getElementById("optDurVal");
+      if (dv) dv.textContent = rewindDurSec.toFixed(1) + "s";
+      optsSave();
+    });
     S.world = void 0;
     S.cells = void 0;
     S.holdType = S.canHold = S.queue = S.bag = void 0;
@@ -3399,6 +3575,7 @@ at init and on every language switch. -->
     }
     function tryRotate2(dir) {
       tryRotate(S, dir, PLAY_HOOKS);
+      tapeRecord();
     }
     function resolveBest2() {
       return resolveBest(S);
@@ -3739,7 +3916,7 @@ at init and on every language switch. -->
         const st = tNow - fx.rewindFx.t0;
         if (st < 0 || st >= 1400) fx.rewindFx.t0 = 0;
       }
-      if (rwAnim && tNow - rwAnim.t0 >= rwAnim.dur) rwAnim = null;
+      if (tapePlay && tNow - tapePlay.t0 >= tapePlay.dur) tapePlay = null;
       if (FX && fx.armAt) {
         const at = tNow - fx.armAt;
         if (at < 0 || at >= 160) fx.armAt = 0;
@@ -4117,22 +4294,25 @@ at init and on every language switch. -->
         bctx.globalAlpha = 1;
       }
     }
-    function drawHud() {
+    function drawHud(linesIn, tickIn) {
+      const lines = linesIn === void 0 ? S.lines : linesIn;
+      const tickNow = tickIn === void 0 ? S.simTick : tickIn;
       bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
       bctx.font = "bold 12px 'Segoe UI', system-ui, sans-serif";
       bctx.textAlign = "left";
       bctx.fillStyle = "#ffffff";
-      const left = Math.max(0, S.sprintGoal - S.lines);
-      const ms = S.sprintDone ? S.sprintFinalMs : (S.simTick - S.sprintStartTick) * SIM_DT2;
+      const left = Math.max(0, S.sprintGoal - lines);
+      const ms = S.sprintDone ? S.sprintFinalMs : (tickNow - S.sprintStartTick) * SIM_DT2;
       bctx.fillText(left + " LEFT   " + (ms / 1e3).toFixed(1) + "s", 6, 14);
     }
-    function drawNext() {
+    function drawNext(queueIn) {
+      const queue = queueIn === void 0 ? S.queue : typeof queueIn === "string" ? queueIn.split("") : queueIn;
       nctx.setTransform(miniDpr, 0, 0, miniDpr, 0, 0);
       const NW = nextCv.width / miniDpr, NH = nextCv.height / miniDpr;
       nctx.clearRect(0, 0, NW, NH);
-      if (FX && S.queue.length) {
+      if (FX && queue.length) {
         nctx.globalAlpha = 0.12;
-        nctx.fillStyle = SHAPES[S.queue[0]].c;
+        nctx.fillStyle = SHAPES[queue[0]].c;
         nctx.fillRect(0, 0, NW / 3, NH);
         nctx.globalAlpha = 1;
         nctx.fillStyle = "rgba(255,255,255,.06)";
@@ -4148,7 +4328,7 @@ at init and on every language switch. -->
           slot0a = 0.35 + 0.65 * e;
         }
       }
-      S.queue.slice(0, 3).forEach((t2, i) => {
+      queue.slice(0, 3).forEach((t2, i) => {
         const s = SHAPES[t2], m = s.m;
         const slotW = NW / 3;
         const rows = m.filter((r) => r.some((v) => v)).length;
@@ -4181,8 +4361,118 @@ at init and on every language switch. -->
         if (wrapped) nctx.restore();
       });
     }
+    function drawRewindSweep(tNow) {
+      if (FX && fx.rewindFx.t0) {
+        const t2 = tNow - fx.rewindFx.t0;
+        if (t2 >= 0 && t2 < 1400) {
+          const q = t2 / 1400;
+          const acc = q * q;
+          const fade = 1 - q;
+          const H = ROWS * CELL;
+          bctx.fillStyle = "#8f7bff";
+          for (let i = 0; i < 5; i++) {
+            const ph = (acc * 1.35 + i * 0.2) % 1;
+            const y = H - ph * H;
+            bctx.globalAlpha = 0.5 * fade * FX;
+            bctx.fillRect(0, y, COLS * CELL, 2);
+          }
+          bctx.globalAlpha = 0.1 * fade * FX;
+          const off = Math.floor(acc * 30) % 8;
+          for (let y = H - off; y > 0; y -= 8) bctx.fillRect(0, y, COLS * CELL, 1);
+          bctx.globalAlpha = 1;
+        }
+      }
+    }
+    function drawCabinetOverlay() {
+      if (FX && fxOverlayCv) {
+        bctx.drawImage(fxOverlayCv, 0, 0, COLS * CELL, ROWS * CELL);
+        fx.dbg.cabinet++;
+      }
+    }
+    function drawTape(tNow) {
+      const bg = drawBoardBg(tNow);
+      drawGrid();
+      const f = tapeFrames[tapeFrameIndex(tNow)];
+      if (!f) {
+        tapePlay = null;
+        return;
+      }
+      let posLo = null, posHi = null, sPhi = 0;
+      const iFloat = tapeFrameFloat(tNow);
+      if (iFloat >= 0 && tapePlay) {
+        const iLo = Math.floor(iFloat), iHi = iLo + 1;
+        sPhi = iFloat - iLo;
+        if (sPhi > 0 && iHi <= tapePlay.from) {
+          const fLo = tapeFrames[iLo], fHi = tapeFrames[iHi];
+          if (fLo && fHi) {
+            posLo = /* @__PURE__ */ new Map();
+            posHi = /* @__PURE__ */ new Map();
+            for (let k = 0; k < fLo.ids.length; k++) if (fLo.ids[k]) posLo.set(fLo.ids[k], k);
+            for (let k = 0; k < fHi.ids.length; k++) if (fHi.ids[k]) posHi.set(fHi.ids[k], k);
+          }
+        }
+      }
+      const animRows = f.anim ? f.anim.rows : null;
+      const q = f.anim && f.anim.total > 0 ? f.anim.left / f.anim.total : 1;
+      for (let idx = 0; idx < ROWS * COLS; idx++) {
+        const code = f.board[idx];
+        if (!code) continue;
+        const v = TAPE_CODE_KIND.get(code);
+        if (!v) continue;
+        const x = idx % COLS, y = (idx - idx % COLS) / COLS;
+        if (animRows && animRows.includes(y)) {
+          const a = Math.min(1, Math.max(0, q));
+          if (a > 0) {
+            const cx = x * CELL + (CELL - 1) / 2, cy = y * CELL + (CELL - 1) / 2;
+            bctx.save();
+            bctx.translate(cx, cy);
+            bctx.scale(a, a);
+            bctx.translate(-cx, -cy);
+            cell(bctx, x * CELL, y * CELL, v, CELL, a);
+            bctx.restore();
+            const fl = 0.5 * Math.max(0, 1 - a * 2);
+            if (fl > 0) {
+              bctx.globalAlpha = fl * FX;
+              bctx.fillStyle = "#ffffff";
+              bctx.fillRect(x * CELL, y * CELL, CELL - 1, CELL - 1);
+              bctx.globalAlpha = 1;
+            }
+          }
+        } else {
+          let dx = x * CELL, dy = y * CELL;
+          if (posLo) {
+            const id = f.ids[idx];
+            const kLo = id ? posLo.get(id) : void 0;
+            const kHi = id ? posHi.get(id) : void 0;
+            if (kLo !== void 0 && kHi !== void 0 && kLo !== kHi) {
+              const yLo = kLo / COLS | 0, yHi = kHi / COLS | 0;
+              dy = (yLo + (yHi - yLo) * sPhi) * CELL;
+              dx = (kLo % COLS + (kHi % COLS - kLo % COLS) * sPhi) * CELL;
+            }
+          }
+          cell(bctx, dx, dy, v, CELL);
+        }
+      }
+      if (f.cur) {
+        const s = SHAPES[f.cur.t];
+        if (s) f.cur.m.forEach((r, y) => r.forEach((v, x) => {
+          if (v && f.cur.y + y >= 0) cell(bctx, (f.cur.x + x) * CELL, (f.cur.y + y) * CELL, s.c, CELL);
+        }));
+      }
+      drawRewindSweep(tNow);
+      drawCabinetOverlay();
+      if (S.sprintMode) drawHud(f.lines, f.tick);
+      if (bg.shook) bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
+      hctx.setTransform(miniDpr, 0, 0, miniDpr, 0, 0);
+      drawMini(hctx, holdCv, f.holdType, 34, 34);
+      drawNext(f.queue);
+    }
     function draw() {
       const tNow = performance.now();
+      if (FX && tapePlay && tNow - tapePlay.t0 < tapePlay.dur) {
+        drawTape(tNow);
+        return;
+      }
       const bg = drawBoardBg(tNow);
       drawGrid();
       const punchS = bg.punchS;
@@ -4358,87 +4648,10 @@ at init and on every language switch. -->
           bctx.globalAlpha = 1;
         }
       }
-      if (FX && rwAnim) {
-        const el = tNow - rwAnim.t0;
-        if (el >= 0 && el < rwAnim.dur) {
-          for (const pc of rwAnim.pieces) {
-            const lt = el - pc.t;
-            if (lt < 0) continue;
-            for (const rc of pc.rowCells) {
-              for (const rcx of rc.cells) {
-                const q = (lt - 40 - rcx.x * 16) / 360;
-                if (q <= 0 || q >= 1) continue;
-                const e = 1 - Math.pow(1 - q, 3);
-                cell(bctx, rcx.x * CELL, rc.r * CELL - (1 - e) * 1.1 * CELL, rcx.c, CELL, 0.35 + 0.6 * e);
-              }
-              const fq = (lt - 40 - (COLS - 1) * 16 - 360) / 220;
-              if (fq > 0 && fq < 1) {
-                bctx.globalAlpha = 0.4 * (1 - fq) * FX;
-                bctx.fillStyle = "#ffffff";
-                bctx.fillRect(0, rc.r * CELL, COLS * CELL, CELL - 1);
-                bctx.globalAlpha = 1;
-              }
-              for (const uc of rc.up) {
-                const q2 = (lt - 180 - uc.x * 12) / 300;
-                if (q2 <= 0 || q2 >= 1) continue;
-                const e2 = 1 - Math.pow(1 - q2, 3);
-                cell(bctx, uc.x * CELL, (rc.r - 1) * CELL + (1 - e2) * CELL, uc.c, CELL, 0.55);
-              }
-            }
-            if (pc.traj) {
-              const q3 = (lt - 200) / RW_TRAJ_MS;
-              if (q3 > 0 && q3 < 1) {
-                const poses = pc.traj;
-                const n = poses.length;
-                const idxF = q3 * (n - 1);
-                const i0 = Math.min(n - 1, Math.floor(idxF));
-                const fr = idxF - i0;
-                const pa = poses[n - 1 - i0];
-                const pb = poses[n - 1 - Math.min(n - 1, i0 + 1)];
-                const ax = pa.x + (pb.x - pa.x) * fr;
-                const ay = pa.y + (pb.y - pa.y) * fr;
-                const alpha = q3 > 0.85 ? 0.95 * (1 - (q3 - 0.85) / 0.15) : 0.95;
-                for (const fc of pa.cells) {
-                  cell(bctx, (ax + (fc.x - pa.x)) * CELL, (ay + (fc.y - pa.y)) * CELL, fc.c, CELL, alpha);
-                }
-              }
-            } else {
-              for (const fc of pc.cells) {
-                const q3 = (lt - 240) / 460;
-                if (q3 <= 0 || q3 >= 1) continue;
-                const y0 = fc.y * CELL;
-                cell(bctx, fc.x * CELL, y0 - q3 * q3 * (y0 + 1.6 * CELL), fc.c, CELL, 0.95 - 0.4 * q3);
-              }
-            }
-          }
-        }
-      }
-      if (FX && fx.rewindFx.t0) {
-        const t2 = tNow - fx.rewindFx.t0;
-        if (t2 >= 0 && t2 < 1400) {
-          const q = t2 / 1400;
-          const acc = q * q;
-          const fade = 1 - q;
-          const H = ROWS * CELL;
-          bctx.fillStyle = "#8f7bff";
-          for (let i = 0; i < 5; i++) {
-            const ph = (acc * 1.35 + i * 0.2) % 1;
-            const y = H - ph * H;
-            bctx.globalAlpha = 0.5 * fade * FX;
-            bctx.fillRect(0, y, COLS * CELL, 2);
-          }
-          bctx.globalAlpha = 0.1 * fade * FX;
-          const off = Math.floor(acc * 30) % 8;
-          for (let y = H - off; y > 0; y -= 8) bctx.fillRect(0, y, COLS * CELL, 1);
-          bctx.globalAlpha = 1;
-        }
-      }
+      drawRewindSweep(tNow);
       if (S.anim) drawClearAnim();
       if (shook) bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
-      if (FX && fxOverlayCv) {
-        bctx.drawImage(fxOverlayCv, 0, 0, COLS * CELL, ROWS * CELL);
-        fx.dbg.cabinet++;
-      }
+      drawCabinetOverlay();
       if (FX) drawBanners(tNow, bootLineA, overDotA);
       if (S.sprintMode) drawHud();
       hctx.setTransform(miniDpr, 0, 0, miniDpr, 0, 0);
@@ -4466,13 +4679,13 @@ at init and on every language switch. -->
       } else {
         while (S.acc >= 50) {
           simStep2(SIM_DT2);
-          rwTrajStep();
+          tapeRecord();
           drainEvents();
           S.acc -= 50;
           stepped = true;
         }
       }
-      rwScoreTick();
+      tapeScoreTick();
       if (stepped || S.renderFlag || S.paused || S.itemTarget || frozen) {
         S.renderFlag = false;
         fxUpdate(dtReal);
@@ -4563,15 +4776,18 @@ at init and on every language switch. -->
     }
     function startSprint2(nLines) {
       startSprint(S, nLines, PLAY_HOOKS);
+      tapeRecord();
     }
     function finishSprint2() {
       finishSprint(S, PLAY_HOOKS);
     }
     function teardownRun2() {
       teardownRun(S, PLAY_HOOKS);
+      tapeClear();
     }
     function start2() {
       start(S, PLAY_HOOKS);
+      tapeRecord();
     }
     let overFxRaf = 0;
     function fxOverPump() {
@@ -4633,15 +4849,19 @@ at init and on every language switch. -->
       });
       if (out === "swapped") bestDirty = true;
       drainEvents();
+      tapeRecord();
     }
     function softDrop2() {
       softDrop(S, PLAY_HOOKS);
+      tapeRecord();
     }
     function hardDrop2() {
       hardDrop(S, PLAY_HOOKS);
+      tapeRecord();
     }
     function move2(dx) {
       move(S, dx, PLAY_HOOKS);
+      tapeRecord();
     }
     ovBtn.addEventListener("click", () => {
       if (S.paused && !S.gameOver) togglePause();
@@ -4984,7 +5204,6 @@ at init and on every language switch. -->
         if (ringDepth(S) < 2) return { ok: false, reason: "no-history" };
         if (!buyRewindCharge(S, { walletSpend })) return { ok: false, reason: "buy-denied" };
       }
-      const scorePre = S.score;
       const ok = rewind(S, { setDirty: (v) => {
         bestDirty = v;
       } }, n);
@@ -4993,9 +5212,8 @@ at init and on every language switch. -->
         updateHud();
         walletFlushSave();
         fxRewind();
-        rwStartAnim(n);
-        rwScore = rwAnim ? { from: scorePre, to: S.score, t0: rwAnim.t0, dur: rwAnim.dur } : null;
-        rwScoreTick();
+        tapeStart(n);
+        tapeScoreTick();
       }
       return { ok };
     }
@@ -5226,6 +5444,10 @@ at init and on every language switch. -->
     }
     function rewindFlowTap() {
       if (S.replaying) return;
+      if (rwPlaying()) {
+        if (railRewindEl) flashDeny(railRewindEl);
+        return;
+      }
       const r = rewindTap();
       if (r.ok) {
         fireHaptic("rewind");
@@ -5275,41 +5497,6 @@ at init and on every language switch. -->
         } else requestAnimationFrame(step);
       };
       requestAnimationFrame(step);
-    }
-    const RW_STAGGER = 340;
-    const RW_TAIL = 780;
-    const RW_TRAJ_MS = 480;
-    function rwStartAnim(depth) {
-      if (!FX) {
-        rwAnim = null;
-        return;
-      }
-      const kv = knob("rewindPieces");
-      const knobN = Number.isFinite(kv) ? Math.max(1, Math.min(6, Math.floor(kv))) : 5;
-      const want = Number.isFinite(Number(depth)) ? Math.floor(Number(depth)) : knobN;
-      const d = Math.max(1, Math.min(want, ringDepth(S) - 1));
-      const places = rwFeed.slice(-d);
-      if (!places.length) {
-        rwAnim = null;
-        return;
-      }
-      const post = gridView(S);
-      const kindsOf = (row) => {
-        const out = [];
-        for (let x = 0; x < COLS; x++) if (row && row[x]) out.push({ x, c: row[x] });
-        return out;
-      };
-      const pieces = [];
-      for (let i = places.length - 1; i >= 0; i--) {
-        const p = places[i];
-        const rowCells = [];
-        for (const r of p.rows) {
-          if (r < 0 || r >= ROWS) continue;
-          rowCells.push({ r, cells: kindsOf(post[r]), up: r >= 1 ? kindsOf(post[r - 1]) : [] });
-        }
-        pieces.push({ t: (places.length - 1 - i) * RW_STAGGER, cells: p.cells, rows: p.rows, rowCells, traj: p.traj && p.traj.length >= 2 ? p.traj : null });
-      }
-      rwAnim = { t0: performance.now(), dur: (pieces.length - 1) * RW_STAGGER + RW_TAIL, pieces };
     }
     const streakChipEl = document.getElementById("ovStreakChip");
     const freezeBuyEl = document.getElementById("ovFreezeBuy");
