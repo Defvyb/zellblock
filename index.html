@@ -225,10 +225,13 @@
   #sheetCutterUse::before { content: "✂ "; }
   #loBombBuy::before { content: "💣 "; }
   #loCutterBuy::before { content: "✂ "; }
+  /* TT13: the overlay REWIND row pictogram (CSS escape - the CJK edit-pipeline
+  precedent): same ::before glyph pattern as the bomb/cutter BUY buttons */
+  #loRewindBuy::before { content: "\23EA "; }
   /* PLAYTEST FIX RUN (2026-12-06, MINOR 11): the overlay BUY buttons refuse on
   cap/wallet with flashDeny (the buyFreeze pattern) - the ring needs id-level
   border repetition like the rail/freeze deny rules. */
-  #loBombBuy.deny, #loCutterBuy.deny { border-color: #ff5470; box-shadow: 0 0 0 2px rgba(255, 84, 112, .55); }
+  #loBombBuy.deny, #loCutterBuy.deny, #loRewindBuy.deny { border-color: #ff5470; box-shadow: 0 0 0 2px rgba(255, 84, 112, .55); }
   .help-sheet { z-index: 45; }
   .help-body {
     overflow-y: auto; max-height: 52vh; -webkit-overflow-scrolling: touch;
@@ -436,6 +439,15 @@
         <div class="lo-row">
           <span id="loCutterLbl">CUTTER 0/1</span>
           <button id="loCutterBuy" class="secondary">BUY</button>
+        </div>
+        <!-- TT13 (owner feedback 2026-12-31: «еще в самом начале нет кнопки
+        купить перемотку»): the REWIND pre-buy row - same pattern as the
+        bomb/cutter rows. Pre-run the BUY banks ONE charge into preStock
+        (applied at the NEXT start, cleared there); while a run is live the
+        row mirrors the bomb/cutter visibility and shows the LIVE charges. -->
+        <div class="lo-row">
+          <span id="loRewindLbl">REWIND 0/5</span>
+          <button id="loRewindBuy" class="secondary">BUY</button>
         </div>
         <!-- items v2: persistence warning - shown ONLY when the guarded storage
         paths actually throw; never claim persistence the device cannot do -->
@@ -1918,6 +1930,9 @@ at init and on every language switch. -->
     S.stockC = S.loadoutC;
     S.loadoutB = 0;
     S.loadoutC = 0;
+    S.rewindCharges = S.preStock | 0;
+    S.runStartPreStock = S.rewindCharges;
+    S.preStock = 0;
     h.updateItemUi();
     S.logSeed = S.seed;
     S.actLog = [];
@@ -2881,6 +2896,8 @@ at init and on every language switch. -->
       "ov.wallet": { ru: "\u041A\u041E\u0428\u0415\u041B\u0401\u041A", en: "WALLET", uk: "\u0413\u0410\u041C\u0410\u041D\u0415\u0426\u042C", de: "BEUTEL", fr: "PORTEFEUILLE", es: "MONEDERO", pt: "CARTEIRA", tr: "C\xDCZDAN", zh: "\u94B1\u5305", ja: "\u30A6\u30A9\u30EC\u30C3\u30C8", it: "PORTAFOGLIO" },
       "ov.bomb": { ru: "\u0411\u041E\u041C\u0411\u0410", en: "BOMB", uk: "\u0411\u041E\u041C\u0411\u0410", de: "BOMBE", fr: "BOMBE", es: "BOMBA", pt: "BOMBA", tr: "BOMBA", zh: "\u70B8\u5F39", ja: "\u30DC\u30E0", it: "BOMBA" },
       "ov.cutter": { ru: "\u0420\u0415\u0417\u0410\u041A", en: "CUTTER", uk: "\u0420\u0406\u0417\u0410\u041A", de: "SCHNEIDER", fr: "COUPEUR", es: "CORTADOR", pt: "CORTADOR", tr: "KES\u0130C\u0130", zh: "\u5207\u5272\u5668", ja: "\u30AB\u30C3\u30BF\u30FC", it: "TAGLIERINO" },
+      // TT13: the overlay REWIND pre-buy row label (rail.rewind word family, uppercase like the other loadout rows). zh/ja via unicode escapes (the edit pipeline mangles CJK - TT2 precedent); the word Tetris never appears.
+      "ov.rewind": { ru: "\u041E\u0422\u041C\u041E\u0422\u041A\u0410", en: "REWIND", uk: "\u0412\u0406\u0414\u041C\u041E\u0422\u041A\u0410", de: "ZUR\xDCCKSPULEN", fr: "REMBOBINER", es: "REBOBINAR", pt: "REBOBINAR", tr: "GER\u0130 SAR", zh: "\u56DE\u9000", ja: "\u30EA\u30A2\u30A6\u30A4\u30F3\u30C9", it: "RIAVVOLGI" },
       "ov.buy": { ru: "\u041A\u0423\u041F\u0418\u0422\u042C", en: "BUY", uk: "\u041A\u0423\u041F\u0418\u0422\u0418", de: "KAUFEN", fr: "ACHETER", es: "COMPRAR", pt: "COMPRAR", tr: "SATIN AL", zh: "\u8D2D\u4E70", ja: "\u8CB7\u3046", it: "COMPRA" },
       "ov.use": { ru: "\u0418\u0421\u041F\u041E\u041B\u042C\u0417\u041E\u0412\u0410\u0422\u042C", en: "USE", uk: "\u0412\u0418\u041A\u041E\u0420\u0418\u0421\u0422\u0410\u0422\u0418", de: "BENUTZEN", fr: "UTILISER", es: "USAR", pt: "USAR", tr: "KULLAN", zh: "\u4F7F\u7528", ja: "\u4F7F\u3046", it: "USA" },
       "ov.persist": { ru: "\u043A\u043E\u0448\u0435\u043B\u0451\u043A \u043D\u0435 \u0441\u043E\u0445\u0440\u0430\u043D\u044F\u0435\u0442\u0441\u044F \u043D\u0430 \u044D\u0442\u043E\u043C \u0443\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u0435", en: "wallet not persisted on this device", uk: "\u0433\u0430\u043C\u0430\u043D\u0435\u0446\u044C \u043D\u0435 \u0437\u0431\u0435\u0440\u0456\u0433\u0430\u0454\u0442\u044C\u0441\u044F \u043D\u0430 \u0446\u044C\u043E\u043C\u0443 \u043F\u0440\u0438\u0441\u0442\u0440\u043E\u0457", de: "Beutel wird auf diesem Ger\xE4t nicht gespeichert", fr: "portefeuille non conserv\xE9 sur cet appareil", es: "monedero no persistido en este dispositivo", pt: "carteira n\xE3o persistida neste dispositivo", tr: "c\xFCzdan bu cihazda saklanm\u0131yor", zh: "\u94B1\u5305\u65E0\u6CD5\u5728\u6B64\u8BBE\u5907\u4E0A\u4FDD\u5B58", ja: "\u30A6\u30A9\u30EC\u30C3\u30C8\u306F\u3053\u306E\u7AEF\u672B\u306B\u4FDD\u5B58\u3055\u308C\u307E\u305B\u3093", it: "portafoglio non persistito su questo dispositivo" },
@@ -3093,6 +3110,7 @@ at init and on every language switch. -->
       setT("sheetCutterUse", "ov.use");
       setT("loBombBuy", "ov.buy");
       setT("loCutterBuy", "ov.buy");
+      setT("loRewindBuy", "ov.buy");
       setT("walletWarnOv", "ov.persist");
       setT("walletWarnSheet", "ov.persist");
       setA("tbLeft", "touch.left");
@@ -4841,6 +4859,7 @@ at init and on every language switch. -->
     }
     function startSprint2(nLines) {
       startSprint(S, nLines, PLAY_HOOKS);
+      preStockSave();
       tapeRecord();
     }
     function finishSprint2() {
@@ -4852,6 +4871,7 @@ at init and on every language switch. -->
     }
     function start2() {
       start(S, PLAY_HOOKS);
+      preStockSave();
       tapeRecord();
     }
     let overFxRaf = 0;
@@ -4871,6 +4891,7 @@ at init and on every language switch. -->
         ovTitle.textContent = t("ov.paused");
         ovBtn.textContent = t("ov.resume");
         overlay.classList.remove("hidden");
+        updateItemUI();
       } else overlay.classList.add("hidden");
     }
     function syncAssistUI() {
@@ -5182,6 +5203,7 @@ at init and on every language switch. -->
     S.walletPts = 0;
     S.loadoutB = 0;
     S.loadoutC = 0;
+    S.preStock = 0;
     S.stockB = 0;
     S.stockC = 0;
     S.itemTarget = null;
@@ -5204,6 +5226,23 @@ at init and on every language switch. -->
         walletPersistOk = true;
       } catch (e) {
         walletPersistOk = false;
+      }
+    }
+    const PRE_STOCK_KEY = "zellPreStock";
+    function preStockLoad() {
+      try {
+        const v = localStorage.getItem(PRE_STOCK_KEY);
+        const n = Number(v);
+        return isFinite(n) && n > 0 ? Math.floor(n) : 0;
+      } catch (e) {
+        return 0;
+      }
+    }
+    function preStockSave() {
+      if (S.replaying) return;
+      try {
+        localStorage.setItem(PRE_STOCK_KEY, String(S.preStock | 0));
+      } catch (e) {
       }
     }
     function walletSpend(amount, reason) {
@@ -5261,6 +5300,19 @@ at init and on every language switch. -->
     function buy(kind, n) {
       if (!S.running && !S.replaying && S.pendingBuys.length === 0 && S.preBuyWallet === 0) S.preBuyWallet = S.walletPts;
       return buySim(S, kind, n, { walletSpend, ui: updateItemUI, logBuy });
+    }
+    function rewindPreCap() {
+      const v = knob("rewindChargeCap");
+      return Number.isFinite(v) && v > 0 ? Math.floor(v) : 5;
+    }
+    function buyPreStock() {
+      if (S.running || S.replaying) return false;
+      if ((S.preStock | 0) >= rewindPreCap()) return false;
+      if (!walletSpend(rewindChargePrice(), "preStock")) return false;
+      S.preStock = (S.preStock | 0) + 1;
+      preStockSave();
+      updateItemUI();
+      return true;
     }
     function rewindTap(depth) {
       if (!S.running) return { ok: false, reason: "not-running" };
@@ -5388,6 +5440,7 @@ at init and on every language switch. -->
     const loWalletEl = document.getElementById("loWallet");
     const loBombLblEl = document.getElementById("loBombLbl");
     const loCutterLblEl = document.getElementById("loCutterLbl");
+    const loRewindLblEl = document.getElementById("loRewindLbl");
     const walletChipEl = document.getElementById("walletChip");
     const walletWarnOvEl = document.getElementById("walletWarnOv");
     const walletWarnSheetEl = document.getElementById("walletWarnSheet");
@@ -5425,6 +5478,7 @@ at init and on every language switch. -->
       if (loWalletEl) loWalletEl.textContent = t("ov.wallet") + " " + fmtPts(S.walletPts);
       if (loBombLblEl) loBombLblEl.textContent = t("ov.bomb") + " " + S.loadoutB + "/" + ITEM_CAP.bomb + " \xB7 " + fmtPts(ITEM_COST.bomb);
       if (loCutterLblEl) loCutterLblEl.textContent = t("ov.cutter") + " " + S.loadoutC + "/" + ITEM_CAP.cutter + " \xB7 " + fmtPts(ITEM_COST.cutter);
+      if (loRewindLblEl) loRewindLblEl.textContent = t("ov.rewind") + " " + (S.running ? S.rewindCharges | 0 : S.preStock | 0) + "/" + rewindPreCap() + " \xB7 " + fmtPts(rewindChargePrice());
       if (walletChipEl) walletChipEl.textContent = "\u25C6 " + fmtPts(S.walletPts);
       if (railBombCountEl) railBombCountEl.textContent = String(S.stockB);
       if (railCutterCountEl) railCutterCountEl.textContent = String(S.stockC);
@@ -5479,6 +5533,19 @@ at init and on every language switch. -->
     const loCutterBuyEl = document.getElementById("loCutterBuy");
     if (loCutterBuyEl) loCutterBuyEl.addEventListener("click", () => {
       if (!buy("cutter", 1)) flashDeny(loCutterBuyEl);
+    });
+    const loRewindBuyEl = document.getElementById("loRewindBuy");
+    if (loRewindBuyEl) loRewindBuyEl.addEventListener("click", () => {
+      if (S.running && !S.gameOver) {
+        if (S.paused || S.anim) {
+          flashDeny(loRewindBuyEl);
+          return;
+        }
+        const r = rewindTap();
+        if (!r.ok) flashDeny(loRewindBuyEl);
+        return;
+      }
+      if (!buyPreStock()) flashDeny(loRewindBuyEl);
     });
     const railBombEl = document.getElementById("railBomb");
     const railCutterEl = document.getElementById("railCutter");
@@ -5574,6 +5641,7 @@ at init and on every language switch. -->
     S.queue = [];
     detectInitialSeed();
     S.walletPts = walletLoad();
+    S.preStock = preStockLoad();
     streakLoad();
     optsLoad();
     updateItemUI();
@@ -5656,12 +5724,14 @@ at init and on every language switch. -->
         const profWallet = S.walletPts;
         const profLoadoutB = S.loadoutB, profLoadoutC = S.loadoutC;
         const profPending = S.pendingBuys.slice();
+        const profPreStock = S.preStock | 0;
         const profStreakLastDay = streakLastDay, profStreakCount = streakCount, profStreakFreezes = streakFreezes;
         const profDailyKey = dailyBestKey(), profDailyBest = dailyBestLoad();
         const profBestSprint = bestSprintLoad();
         S.loadoutB = 0;
         S.loadoutC = 0;
         S.pendingBuys = [];
+        S.preStock = typeof log.preStock === "number" && log.preStock > 0 ? Math.floor(log.preStock) : 0;
         const unsettled = replayLog(S, log, REPLAY_HOOKS);
         syncWalletEarn2();
         walletFlushSave();
@@ -5673,6 +5743,7 @@ at init and on every language switch. -->
         S.loadoutB = profLoadoutB;
         S.loadoutC = profLoadoutC;
         S.pendingBuys = profPending;
+        S.preStock = profPreStock;
         streakLastDay = profStreakLastDay;
         streakCount = profStreakCount;
         streakFreezes = profStreakFreezes;
@@ -5740,6 +5811,10 @@ at init and on every language switch. -->
       return outer;
     }
     window.__tetris = {
+      // TT13: the additive preStock field rides the SAME trailing position as
+      // relog() - undefined when 0, so JSON serialization DROPS the key (the
+      // golden set and legacy payloads carry no field; the competitive-layer
+      // contract: absent = 0, applied by the verifier at start).
       inputLog: () => ({
         v: 2,
         seed: S.logSeed,
@@ -5754,7 +5829,8 @@ at init and on every language switch. -->
         rngState: S.runStartRng,
         wallet0: S.runStartWallet,
         rulesId: S.rules.id,
-        rulesVersion: S.rules.version
+        rulesVersion: S.rules.version,
+        preStock: (S.runStartPreStock | 0) > 0 ? S.runStartPreStock | 0 : void 0
       }),
       replay,
       snapshot
