@@ -579,6 +579,14 @@ at init and on every language switch. -->
     <p id="helpDaily">Everyone gets the same piece sequence today. Your board and your local best are your own.</p>
     <h3 id="helpItemsT">Items</h3>
     <p id="helpItems">Points you earn fill the wallet. Before a run, spend them in the loadout (bomb, cutter - each with a per-run cap). During the run, tap an item to activate it; a teal preview shows exactly what it removes. Items change the board only - they never score.</p>
+    <!-- extend: GODZILLA: (GHLP, owner GO 2027-01-01, idea 7) the marking
+    explainer - what the L/J mark means and what the arrival does on a marked
+    line close. Built-in mechanic: NO toggle exists anywhere (owner ruling
+    2026-12-12), so the copy says "always on" instead of pointing at a
+    control. Same t()-backed pattern as every other section; the
+    help-controls family stays untouched. -->
+    <h3 id="helpGodzillaT">Godzilla</h3>
+    <p id="helpGodzilla">Sometimes an L or J piece spawns with a mark. Close a line with that marked piece and Godzilla arrives: a plus-shaped blast (center + up to four neighbours, like half a bomb) opens at the top of the board. Removed cells pay nothing, and any rows the blast completes clear at once. A marked piece that locks without clearing a line loses its mark. Always on - there is no toggle.</p>
     <!-- TT4 (time travel): the rewind explainer - the {pieces}/{cap} numbers
     are injected by applyI18n from the KNOBS (same clamps play.js applies), so
     a playtest rebalance never leaves stale help text; the charge price lives
@@ -680,7 +688,18 @@ at init and on every language switch. -->
     // tuner touches them (F19 resetKnobs resets these per run too).
     rewindPieces: 5,
     rewindChargePrice: 500,
-    rewindChargeCap: 5
+    rewindChargeCap: 5,
+    // extend: GODZILLA: (GMARK, owner GO 2027-01-01, idea 7): the probability
+    // that an L/J SPAWN arrives marked as "Godzilla". The mark is a PURE
+    // function of (run seed, L/J spawn ordinal) on a SEPARATE stream family
+    // (derive() in src/sim/rng.js + one mulberry32 step - play.js
+    // godzillaMarkValue): the gameplay bag stream is never read or advanced
+    // by marking (the golden fixtures stay byte-identical; the B2 verifier
+    // derives the mark from (seed, log) with NO log entry). Bound [0,0.5];
+    // the plus-shape blast itself is FIXED (no knob - spec 2027-01-01).
+    // Per-run reset: resetKnobs() (F19, teardownRun's last beat) restores the
+    // default like every other knob.
+    godzillaMarkChance: 0.06
   });
   var KNOB_BOUNDS = Object.freeze({
     wClear: [0, 20],
@@ -715,7 +734,9 @@ at init and on every language switch. -->
     // REWIND_RING_MAX - 1 and the rewindPieces() clamp in src/sim/play.js.
     rewindPieces: [1, 5],
     rewindChargePrice: [100, 2e3],
-    rewindChargeCap: [1, 10]
+    rewindChargeCap: [1, 10],
+    // extend: GODZILLA: the owner's declared clamp for the marking chance.
+    godzillaMarkChance: [0, 0.5]
   });
   function createKnobs(overrides) {
     const next = Object.assign({}, KNOBS);
@@ -1162,6 +1183,33 @@ at init and on every language switch. -->
   function emitClearEvent(S, meta) {
     emit(S, "clear", { scoreBefore: meta.scoreBefore, tspinClear: meta.tspinClear, b2bApplied: meta.b2bApplied });
   }
+  function godzillaArrivalSim(S, lockedX) {
+    const x0 = Math.max(0, Math.min(COLS - 1, lockedX | 0));
+    let y0 = 0;
+    for (let y = 0; y < ROWS; y++) {
+      if (cellKindAt(S, x0, y)) {
+        y0 = y;
+        break;
+      }
+    }
+    if (y0 > 2) y0 = 2;
+    const removed = [];
+    const cols = [];
+    const sites = [[x0, y0], [x0 - 1, y0], [x0 + 1, y0], [x0, y0 - 1], [x0, y0 + 1]];
+    for (const [cx, cy] of sites) {
+      if (cx < 0 || cx >= COLS || cy < 0 || cy >= ROWS) continue;
+      const v = destroyCell(S, cy * COLS + cx, "godzilla");
+      if (v !== null) {
+        removed.push({ x: cx, y: cy, c: v });
+        if (cols.indexOf(cx) < 0) cols.push(cx);
+      }
+    }
+    for (const cx of cols) compactColumn(S, cx);
+    armCollapse(S);
+    const full = fullRows(gridView(S));
+    emit(S, "godzillaHit", { x: x0, y: y0, removed, cleared: full });
+    return full;
+  }
   function compactColumn(S, cx) {
     let fell = 0, write = ROWS - 1;
     for (let y = ROWS - 1; y >= 0; y--) {
@@ -1208,14 +1256,24 @@ at init and on every language switch. -->
   }
   function makePiece(S, type) {
     const s = SHAPES[type];
+    const id = (S.pieceSeq | 0) + 1;
+    S.pieceSeq = id;
     return {
       type,
+      id,
+      marked: false,
       baseM: s.m.map((r) => r.slice()),
       m: s.m.map((r) => r.slice()),
       c: s.c,
       x: Math.floor((COLS - s.m[0].length) / 2),
       y: 0
     };
+  }
+  function godzillaMarkValue(seed, ord) {
+    let t = derive(seed | 0, ord | 0) + 1831565813 | 0;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t = Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
   }
   function logAct(S, code) {
     if (!S.running) return;
@@ -1372,6 +1430,10 @@ at init and on every language switch. -->
     S.itemTarget = null;
     S.itemCursor = null;
     S.manualRot = false;
+    S.pieceSeq = 0;
+    S.godzillaMarked = null;
+    S.godzillaPending = null;
+    S.godzillaOrd = 0;
     S.rewindCharges = 0;
     S.rewindBuys = 0;
     S.rewindUsed = false;
@@ -1451,6 +1513,13 @@ at init and on every language switch. -->
     S.pendingLock = null;
     S.manualRot = false;
     S.rotFlag = false;
+    if (S.cur.type === "L" || S.cur.type === "J") {
+      S.godzillaOrd = (S.godzillaOrd | 0) + 1;
+      if (godzillaMarkValue(S.seed | 0, S.godzillaOrd) < knob("godzillaMarkChance")) {
+        S.godzillaMarked = S.cur.id;
+        S.cur.marked = true;
+      }
+    }
     h.spawnFx();
     if (collide(S, S.cur)) {
       endGame(S, h);
@@ -1476,14 +1545,24 @@ at init and on every language switch. -->
   }
   function commitLock(S, res, h) {
     h.drain();
+    const gMarked = typeof S.godzillaMarked === "number" && !!S.cur && S.cur.id === S.godzillaMarked;
+    const gX = S.cur ? S.cur.x : 0;
     S.cur = null;
     h.lockTween();
     if (res.topped) {
       endGame(S, h);
       return;
     }
-    if (res.full.length) h.clearRows(res.full, res.tspinLock);
-    else spawn2(S, h);
+    if (res.full.length) {
+      if (gMarked) {
+        S.godzillaPending = { x: gX };
+        S.godzillaMarked = null;
+      }
+      h.clearRows(res.full, res.tspinLock);
+    } else {
+      if (gMarked) S.godzillaMarked = null;
+      spawn2(S, h);
+    }
   }
   function doLock(S, h) {
     commitLock(S, lockSim(S), h);
@@ -1549,6 +1628,13 @@ at init and on every language switch. -->
     h.drain();
     h.onScore();
     S.anim = null;
+    if (S.godzillaPending) {
+      const gx = S.godzillaPending.x;
+      S.godzillaPending = null;
+      const full = godzillaArrivalSim(S, gx);
+      if (full.length) h.clearRows(full, false);
+    }
+    if (S.anim) return;
     spawn2(S, h);
   }
   function snapshotState(S) {
@@ -2463,9 +2549,134 @@ at init and on every language switch. -->
           }
           if (d.cleared && d.cleared.length && S.anim && !S.anim.parts.length)
             S.anim.parts = buildClearParts(S.anim.rows);
+        } else if (ev.type === "godzillaHit") {
+          const d = ev.data;
+          if (FX && !S.replaying && !tapePlay) {
+            const gz = fx.godzilla;
+            gz.t0 = performance.now();
+            gz.x0 = d.x;
+            gz.y0 = d.y;
+            gz.n = Math.min(GZ_CAP, d.removed.length);
+            for (let i = 0; i < gz.n; i++) {
+              gz.rx[i] = d.removed[i].x;
+              gz.ry[i] = d.removed[i].y;
+              gz.rc[i] = d.removed[i].c;
+            }
+            gz.beat = 0;
+            gz.roarT0 = 0;
+            gz.ringT0 = 0;
+            gz.ringX = d.x;
+            gz.waveT0 = 0;
+            fx.dbg.godzillaArm++;
+          } else if (!FX) {
+            gzStatic.x = d.x;
+            gzStatic.y = d.y;
+            gzStatic.pending = true;
+          }
         }
       }
     }
+    const GZ_MS = 1800;
+    const GZ_SWEEP_MS = 350;
+    const GZ_EXIT_AT = 1400;
+    const GZ_BEATS = [400, 600, 850, 1e3, 1200];
+    const GZ_ROAR_MS = 34;
+    const GZ_RING_MS = 280;
+    const GZ_WAVE_MS = 280;
+    const GZ_CAP = 5;
+    const GZ_DARK = "#0a0e13";
+    const GZ_RIM = "#9ff5df";
+    const GZ_GLOW = "#5eead4";
+    const GZ_FLASH = "#e9fff7";
+    const GZ_SITES = [0, 0, -1, 0, 1, 0, 0, -1, 0, 1];
+    const GZ_TAIL = [
+      -9,
+      3.2,
+      -7,
+      2.6,
+      -5,
+      2.2,
+      -3.2,
+      1.85,
+      -3.2,
+      2.45,
+      -5,
+      2.9,
+      -7,
+      3.4,
+      -9,
+      4.1
+    ];
+    const GZ_BODY = [
+      -3.2,
+      1.85,
+      -2.2,
+      1.15,
+      -1.2,
+      0.72,
+      -0.3,
+      0.82,
+      -0.3,
+      2.9,
+      -1.2,
+      3.1,
+      -2.2,
+      3.2,
+      -3.2,
+      3
+    ];
+    const GZ_NECK = [-0.3, 0.82, 0.45, 0.35, 0.95, 0.62, 0.6, 1.75, -0.3, 2.9];
+    const GZ_HEAD = [0.45, 0.35, 1.3, 0.4, 1.7, 0.7, 1.2, 0.92, 0.62, 0.95];
+    const GZ_JAW = [0.72, 0.98, 1.5, 1.04, 1.62, 1.26, 0.86, 1.4];
+    const GZ_LEGS = [
+      -2.5,
+      2.9,
+      -1.9,
+      2.9,
+      -1.9,
+      3.7,
+      -2.5,
+      3.7,
+      -1,
+      2.85,
+      -0.4,
+      2.85,
+      -0.4,
+      3.7,
+      -1,
+      3.7
+    ];
+    const GZ_PLATES = [-2.3, 1.22, 0.62, -1.35, 0.79, 0.82, -0.55, 0.79, 0.66];
+    const GZ_RIMLINE = [
+      -9,
+      3.2,
+      -7,
+      2.6,
+      -5,
+      2.2,
+      -3.2,
+      1.85,
+      -2.2,
+      1.15,
+      -1.2,
+      0.72,
+      -0.3,
+      0.82,
+      0.45,
+      0.35,
+      1.3,
+      0.4,
+      1.7,
+      0.7
+    ];
+    function gzPoly(ctx, tbl, ox, oy) {
+      ctx.beginPath();
+      ctx.moveTo(ox + tbl[0] * CELL, oy + tbl[1] * CELL);
+      for (let i = 2; i < tbl.length; i += 2) ctx.lineTo(ox + tbl[i] * CELL, oy + tbl[i + 1] * CELL);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const gzStatic = { x: 0, y: 0, pending: false };
     let FX = 1;
     if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) FX = 0;
     const fx = {
@@ -2528,7 +2739,21 @@ at init and on every language switch. -->
         rewindSweep: 0,
         rewindClock: 0,
         // TT12e: the tape ROCKET draw fired (drawTape only runs under FX>0)
-        rocket: 0
+        rocket: 0,
+        // extend: GODZILLA: (GVIS) the arrival-window firing counters - they move
+        // ONLY under FX>0, each at its OWN application site (IDEA6 coverage
+        // pattern): arm at the drainEvents godzillaHit site, stomp/roar/blast at
+        // the fxUpdate beat scheduler, expire at the fxUpdate expiry write,
+        // drawn at the silhouette draw site, markGlow at the marked-piece
+        // outline draw site. The FX=0 path writes NO counters at all, so the
+        // "every counter zero" family covers them too.
+        godzillaArm: 0,
+        godzillaStomp: 0,
+        godzillaRoar: 0,
+        godzillaBlast: 0,
+        godzillaDrawn: 0,
+        godzillaExpire: 0,
+        markGlow: 0
       },
       slamFxAt: 0,
       // tetris slam: board punch t0
@@ -2578,7 +2803,26 @@ at init and on every language switch. -->
       // TT3 (time travel): the rewind tape-rewind sweep - accelerated scanline
       // streaks racing UP the board (reverse playback). FX>0 only; the slot is
       // written by fxRewind() and read ONLY by draw(); t0 === 0 means idle.
-      rewindFx: { t0: 0 }
+      rewindFx: { t0: 0 },
+      // extend: GODZILLA: (GVIS) the arrival window - ONE preallocated slot.
+      // The plus cells ride the godzillaHit payload into the fixed tables (no
+      // per-frame allocations); the fxUpdate beat scheduler fires the beats;
+      // draw() is a pure read behind its own window guards (X03a). t0 === 0
+      // means idle.
+      godzilla: {
+        t0: 0,
+        x0: 0,
+        y0: 0,
+        n: 0,
+        beat: 0,
+        rx: new Int32Array(GZ_CAP),
+        ry: new Int32Array(GZ_CAP),
+        rc: new Array(GZ_CAP).fill(""),
+        roarT0: 0,
+        ringT0: 0,
+        ringX: 0,
+        waveT0: 0
+      }
     };
     const SETTLE_MS = 300;
     const SETTLE_CAP = ROWS * COLS;
@@ -2914,6 +3158,8 @@ at init and on every language switch. -->
       fx.cutFx.t0 = 0;
       fx.refuseFx.t0 = 0;
       fx.rewindFx.t0 = 0;
+      fx.godzilla.t0 = 0;
+      gzStatic.pending = false;
       settleN = 0;
       settleT0 = 0;
       settleDelta.fill(0);
@@ -3032,6 +3278,16 @@ at init and on every language switch. -->
       "help.daily": { ru: "\u0421\u0435\u0433\u043E\u0434\u043D\u044F \u0432\u0441\u0435\u043C \u0434\u043E\u0441\u0442\u0430\u0435\u0442\u0441\u044F \u043E\u0434\u043D\u0430 \u0438 \u0442\u0430 \u0436\u0435 \u043F\u043E\u0441\u043B\u0435\u0434\u043E\u0432\u0430\u0442\u0435\u043B\u044C\u043D\u043E\u0441\u0442\u044C \u0444\u0438\u0433\u0443\u0440. \u0422\u0432\u043E\u044F \u0434\u043E\u0441\u043A\u0430 \u0438 \u0442\u0432\u043E\u0439 \u043B\u0443\u0447\u0448\u0438\u0439 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 - \u0442\u043E\u043B\u044C\u043A\u043E \u0442\u0432\u043E\u0438.", en: "Everyone gets the same piece sequence today. Your board and your local best are your own.", uk: "\u0421\u044C\u043E\u0433\u043E\u0434\u043D\u0456 \u0432\u0441\u0456\u043C \u0434\u0456\u0441\u0442\u0430\u0454\u0442\u044C\u0441\u044F \u043E\u0434\u043D\u0430\u043A\u043E\u0432\u0430 \u043F\u043E\u0441\u043B\u0456\u0434\u043E\u0432\u043D\u0456\u0441\u0442\u044C \u0444\u0456\u0433\u0443\u0440. \u0422\u0432\u043E\u044F \u0434\u043E\u0448\u043A\u0430 \u0456 \u0442\u0432\u0456\u0439 \u043D\u0430\u0439\u043A\u0440\u0430\u0449\u0438\u0439 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442 - \u0442\u0456\u043B\u044C\u043A\u0438 \u0442\u0432\u043E\u0457.", de: "Heute bekommt alle dieselbe Figurenfolge. Dein Board und dein Bestwert sind nur deine.", fr: "Aujourd'hui, tout le monde re\xE7oit la m\xEAme suite de pi\xE8ces. Ta grille et ton record sont \xE0 toi.", es: "Hoy todos reciben la misma secuencia de piezas. Tu tablero y tu mejor marca son solo tuyos.", pt: "Hoje todos recebem a mesma sequ\xEAncia de pe\xE7as. Seu tabuleiro e seu recorde s\xE3o s\xF3 seus.", tr: "Bug\xFCn herkese ayn\u0131 par\xE7a s\u0131ras\u0131 gelir. Tahtan ve en iyi skorun sana \xF6zeldir.", zh: "\u4ECA\u5929\u6240\u6709\u4EBA\u90FD\u4F7F\u7528\u76F8\u540C\u7684\u65B9\u5757\u5E8F\u5217\u3002\u4F60\u7684\u68CB\u76D8\u548C\u4F60\u7684\u6700\u4F73\u6210\u7EE9\u53EA\u5C5E\u4E8E\u4F60\u81EA\u5DF1\u3002", ja: "\u4ECA\u65E5\u306F\u307F\u3093\u306A\u540C\u3058\u30D4\u30FC\u30B9\u306E\u9806\u3067\u3059\u3002\u76E4\u9762\u3068\u30D9\u30B9\u30C8\u30B9\u30B3\u30A2\u306F\u3042\u306A\u305F\u306E\u3082\u306E\u3002", it: "Oggi tutti ricevono la stessa sequenza di pezzi. Il tuo tabellone e il tuo record sono solo tuoi." },
       "help.itemsT": { ru: "\u041F\u0440\u0435\u0434\u043C\u0435\u0442\u044B", en: "Items", uk: "\u041F\u0440\u0435\u0434\u043C\u0435\u0442\u0438", de: "Gegenst\xE4nde", fr: "Objets", es: "Objetos", pt: "Itens", tr: "E\u015Fyalar", zh: "\u9053\u5177", ja: "\u30A2\u30A4\u30C6\u30E0", it: "Oggetti" },
       "help.items": { ru: "\u0417\u0430\u0440\u0430\u0431\u043E\u0442\u0430\u043D\u043D\u044B\u0435 \u043E\u0447\u043A\u0438 \u043F\u043E\u043F\u0430\u0434\u0430\u044E\u0442 \u0432 \u043A\u043E\u0448\u0435\u043B\u0451\u043A. \u0414\u043E \u0441\u0442\u0430\u0440\u0442\u0430 \u043F\u043E\u0442\u0440\u0430\u0442\u044C \u0438\u0445 \u0432 \u0441\u043D\u0430\u0440\u044F\u0436\u0435\u043D\u0438\u0438 (\u0431\u043E\u043C\u0431\u0430, \u0440\u0435\u0437\u0430\u043A - \u0443 \u043A\u0430\u0436\u0434\u043E\u0433\u043E \u0441\u0432\u043E\u0439 \u043B\u0438\u043C\u0438\u0442). \u0412\u043E \u0432\u0440\u0435\u043C\u044F \u0438\u0433\u0440\u044B \u0442\u0430\u043F\u043D\u0438 \u043F\u043E \u043F\u0440\u0435\u0434\u043C\u0435\u0442\u0443, \u0447\u0442\u043E\u0431\u044B \u0430\u043A\u0442\u0438\u0432\u0438\u0440\u043E\u0432\u0430\u0442\u044C; \u0431\u0438\u0440\u044E\u0437\u043E\u0432\u043E\u0435 \u043F\u0440\u0435\u0432\u044C\u044E \u0442\u043E\u0447\u043D\u043E \u043F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0435\u0442, \u0447\u0442\u043E \u043E\u043D \u0443\u0431\u0435\u0440\u0451\u0442. \u041F\u0440\u0435\u0434\u043C\u0435\u0442\u044B \u043C\u0435\u043D\u044F\u044E\u0442 \u0442\u043E\u043B\u044C\u043A\u043E \u043F\u043E\u043B\u0435 - \u043E\u0447\u043A\u0438 \u043E\u043D\u0438 \u043D\u0435 \u043F\u0440\u0438\u043D\u043E\u0441\u044F\u0442.", en: "Points you earn fill the wallet. Before a run, spend them in the loadout (bomb, cutter - each with a per-run cap). During the run, tap an item to activate it; a teal preview shows exactly what it removes. Items change the board only - they never score.", uk: "\u0417\u0430\u0440\u043E\u0431\u043B\u0435\u043D\u0456 \u043E\u0447\u043A\u0438 \u043F\u043E\u0442\u0440\u0430\u043F\u043B\u044F\u044E\u0442\u044C \u0443 \u0433\u0430\u043C\u0430\u043D\u0435\u0446\u044C. \u0414\u043E \u0441\u0442\u0430\u0440\u0442\u0443 \u0432\u0438\u0442\u0440\u0430\u0442\u044C \u0457\u0445 \u0443 \u0441\u043F\u043E\u0440\u044F\u0434\u0436\u0435\u043D\u043D\u0456 (\u0431\u043E\u043C\u0431\u0430, \u0440\u0456\u0437\u0430\u043A - \u043A\u043E\u0436\u0435\u043D \u0437\u0456 \u0441\u0432\u043E\u0457\u043C \u043B\u0456\u043C\u0456\u0442\u043E\u043C). \u041F\u0456\u0434 \u0447\u0430\u0441 \u0433\u0440\u0438 \u0442\u043E\u0440\u043A\u043D\u0438\u0441\u044F \u043F\u0440\u0435\u0434\u043C\u0435\u0442\u0430, \u0449\u043E\u0431 \u0430\u043A\u0442\u0438\u0432\u0443\u0432\u0430\u0442\u0438; \u0431\u0456\u0440\u044E\u0437\u043E\u0432\u0435 \u043F\u0440\u0435\u0432\u044C\u044E \u0442\u043E\u0447\u043D\u043E \u043F\u043E\u043A\u0430\u0437\u0443\u0454, \u0449\u043E \u0432\u0456\u043D \u043F\u0440\u0438\u0431\u0435\u0440\u0435. \u041F\u0440\u0435\u0434\u043C\u0435\u0442\u0438 \u0437\u043C\u0456\u043D\u044E\u044E\u0442\u044C \u0442\u0456\u043B\u044C\u043A\u0438 \u043F\u043E\u043B\u0435 - \u043E\u0447\u043E\u043A \u0432\u043E\u043D\u0438 \u043D\u0435 \u043F\u0440\u0438\u043D\u043E\u0441\u044F\u0442\u044C.", de: "Verdiente Punkte f\xFCllen den Geldbeutel. Vor dem Run gib sie f\xFCrs Loadout aus (Bombe, Schneider - je mit Limit). Im Spiel tippst du einen Item an; die t\xFCrkise Vorschau zeigt genau, was es entfernt. Items \xE4ndern nur das Board - sie sammeln nie Punkte.", fr: "Les points gagn\xE9s remplissent le portefeuille. Avant la partie, d\xE9pense-les en \xE9quipement (bombe, coupeur - chacun avec une limite). Pendant la partie, tape un objet pour l'activer ; un aper\xE7u turquoise montre exactement ce qu'il enl\xE8ve. Les objets ne changent que la grille - ils ne rapportent jamais de points.", es: "Los puntos ganados llenan el monedero. Antes de la partida, g\xE1stalos en el equipamiento (bomba, cortador - cada uno con su l\xEDmite). Durante la partida, toca un objeto para activarlo; una previsualizaci\xF3n turquesa muestra exactamente qu\xE9 elimina. Los objetos solo cambian el tablero - nunca dan puntos.", pt: "Os pontos ganhos enchem a carteira. Antes da partida, gaste-os no equipamento (bomba, cortador - cada um com seu limite). Durante a partida, toque no item para ativ\xE1-lo; uma pr\xE9via turquesa mostra exatamente o que ele remove. Itens s\xF3 mudam o tabuleiro - nunca pontuam.", tr: "Kazan\u0131lan puanlar c\xFCzdan\u0131 doldurur. Oyundan \xF6nce onlar\u0131 ekipmanda harca (bomba, kesici - her biri limitli). Oyun s\u0131ras\u0131nda bir e\u015Fyaya dokunarak etkinle\u015Ftir; turku \xF6nizleme neyi kald\u0131raca\u011F\u0131n\u0131 tam g\xF6sterir. E\u015Fyalar sadece tahtay\u0131 de\u011Fi\u015Ftirir - asla puan vermez.", zh: "\u8D5A\u53D6\u7684\u5206\u6570\u4F1A\u5B58\u5165\u94B1\u5305\u3002\u5F00\u5C40\u524D\u53EF\u5728\u88C5\u5907\u680F\u6D88\u8D39\uFF08\u70B8\u5F39\u3001\u5207\u5272\u5668\u2014\u2014\u5404\u6709\u4E0A\u9650\uFF09\u3002\u6E38\u620F\u4E2D\u70B9\u51FB\u9053\u5177\u5373\u53EF\u6FC0\u6D3B\uFF1B\u9752\u8272\u9884\u89C8\u4F1A\u7CBE\u786E\u663E\u793A\u5C06\u6D88\u9664\u7684\u5185\u5BB9\u3002\u9053\u5177\u53EA\u6539\u53D8\u68CB\u76D8\u2014\u2014\u4ECE\u4E0D\u52A0\u5206\u3002", ja: "\u7372\u5F97\u30DD\u30A4\u30F3\u30C8\u304C\u30A6\u30A9\u30EC\u30C3\u30C8\u306B\u6E9C\u307E\u308A\u307E\u3059\u3002\u30D7\u30EC\u30A4\u524D\u306B\u88C5\u5099\u3068\u3057\u3066\u6D88\u8CBB\uFF08\u30DC\u30E0\u3001\u30AB\u30C3\u30BF\u30FC - \u305D\u308C\u305E\u308C\u4E0A\u9650\u3042\u308A\uFF09\u3002\u30D7\u30EC\u30A4\u4E2D\u306F\u30A2\u30A4\u30C6\u30E0\u3092\u30BF\u30C3\u30D7\u3057\u3066\u767A\u52D5\uFF1B\u30C6\u30A3\u30FC\u30EB\u306E\u30D7\u30EC\u30D3\u30E5\u30FC\u304C\u524A\u9664\u5BFE\u8C61\u3092\u6B63\u78BA\u306B\u8868\u793A\u3057\u307E\u3059\u3002\u30A2\u30A4\u30C6\u30E0\u306F\u76E4\u9762\u3060\u3051\u3092\u5909\u3048\u3001\u6C7A\u3057\u3066\u30B9\u30B3\u30A2\u3092\u7A3C\u304E\u307E\u305B\u3093\u3002", it: "I punti guadagnati riempiono il portafoglio. Prima della partita, spendili nell'equipaggiamento (bomba, taglierino - ciascuno con un limite). Durante la partita, tocca un oggetto per attivarlo; un'anteprima verde acqua mostra esattamente cosa rimuove. Gli oggetti cambiano solo il tabellone - non segnano mai punti." },
+      // extend: GODZILLA: (GHLP, owner GO 2027-01-01, idea 7) the help explainer
+      // of the built-in marking mechanic: what the L/J mark means and what the
+      // arrival does on a marked line close. NO toggle exists anywhere (owner
+      // ruling 2026-12-12), so the copy says "always on" and the panel carries
+      // NO control for it; the help-controls family stays untouched. zh/ja ride
+      // \u escapes (the edit pipeline mangles CJK - TT2/TT13 precedent);
+      // "Godzilla" stays the Latin proper noun in every locale (the Zellblock
+      // name ruling - in-world terms like AUTO/SLIDE already ride Latin in ru).
+      "help.godzillaT": { ru: "Godzilla", en: "Godzilla", uk: "Godzilla", de: "Godzilla", fr: "Godzilla", es: "Godzilla", pt: "Godzilla", tr: "Godzilla", zh: "Godzilla", ja: "Godzilla", it: "Godzilla" },
+      "help.godzilla": { ru: "\u0418\u043D\u043E\u0433\u0434\u0430 \u0444\u0438\u0433\u0443\u0440\u0430 L \u0438\u043B\u0438 J \u043F\u043E\u044F\u0432\u043B\u044F\u0435\u0442\u0441\u044F \u0441 \u043C\u0435\u0442\u043A\u043E\u0439. \u0417\u0430\u043A\u0440\u043E\u0439 \u043B\u0438\u043D\u0438\u044E \u044D\u0442\u043E\u0439 \u043F\u043E\u043C\u0435\u0447\u0435\u043D\u043D\u043E\u0439 \u0444\u0438\u0433\u0443\u0440\u043E\u0439 - \u0438 \u043F\u0440\u0438\u0445\u043E\u0434\u0438\u0442 Godzilla: \u0432\u0432\u0435\u0440\u0445\u0443 \u043F\u043E\u043B\u044F \u0432\u0441\u043A\u0440\u044B\u0432\u0430\u0435\u0442\u0441\u044F \u043A\u0440\u0435\u0441\u0442\u043E\u043E\u0431\u0440\u0430\u0437\u043D\u044B\u0439 \u0432\u0437\u0440\u044B\u0432 (\u0446\u0435\u043D\u0442\u0440 + \u0434\u043E \u0447\u0435\u0442\u044B\u0440\u0451\u0445 \u0441\u043E\u0441\u0435\u0434\u0435\u0439, \u043A\u0430\u043A \u043F\u043E\u043B\u043E\u0432\u0438\u043D\u0430 \u0431\u043E\u043C\u0431\u044B). \u0423\u0431\u0440\u0430\u043D\u043D\u044B\u0435 \u043A\u043B\u0435\u0442\u043A\u0438 \u043E\u0447\u043A\u043E\u0432 \u043D\u0435 \u043F\u0440\u0438\u043D\u043E\u0441\u044F\u0442, \u0430 \u0434\u043E\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u044B\u0435 \u0432\u0437\u0440\u044B\u0432\u043E\u043C \u043B\u0438\u043D\u0438\u0438 \u043E\u0447\u0438\u0449\u0430\u044E\u0442\u0441\u044F \u0441\u0440\u0430\u0437\u0443. \u0415\u0441\u043B\u0438 \u043F\u043E\u043C\u0435\u0447\u0435\u043D\u043D\u0430\u044F \u0444\u0438\u0433\u0443\u0440\u0430 \u0444\u0438\u043A\u0441\u0438\u0440\u0443\u0435\u0442\u0441\u044F \u0431\u0435\u0437 \u043E\u0447\u0438\u0441\u0442\u043A\u0438 \u043B\u0438\u043D\u0438\u0438, \u043C\u0435\u0442\u043A\u0430 \u0441\u0445\u043E\u0434\u0438\u0442. \u0412\u0441\u0435\u0433\u0434\u0430 \u0432\u043A\u043B\u044E\u0447\u0435\u043D\u043E - \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0430\u0442\u0435\u043B\u044F \u043D\u0435\u0442.", en: "Sometimes an L or J piece spawns with a mark. Close a line with that marked piece and Godzilla arrives: a plus-shaped blast (center + up to four neighbours, like half a bomb) opens at the top of the board. Removed cells pay nothing, and any rows the blast completes clear at once. A marked piece that locks without clearing a line loses its mark. Always on - there is no toggle.", uk: "\u0406\u043D\u043E\u0434\u0456 \u0444\u0456\u0433\u0443\u0440\u0430 L \u0430\u0431\u043E J \u0437'\u044F\u0432\u043B\u044F\u0454\u0442\u044C\u0441\u044F \u0437 \u043F\u043E\u0437\u043D\u0430\u0447\u043A\u043E\u044E. \u0417\u0430\u043A\u0440\u0438\u0439 \u043B\u0456\u043D\u0456\u044E \u0446\u0456\u0454\u044E \u043F\u043E\u0437\u043D\u0430\u0447\u0435\u043D\u043E\u044E \u0444\u0456\u0433\u0443\u0440\u043E\u044E - \u0456 \u043F\u0440\u0438\u0445\u043E\u0434\u0438\u0442\u044C Godzilla: \u043D\u0430\u0433\u043E\u0440\u0456 \u043F\u043E\u043B\u044F \u0432\u0456\u0434\u043A\u0440\u0438\u0432\u0430\u0454\u0442\u044C\u0441\u044F \u0445\u0440\u0435\u0441\u0442\u043E\u043F\u043E\u0434\u0456\u0431\u043D\u0438\u0439 \u0432\u0438\u0431\u0443\u0445 (\u0446\u0435\u043D\u0442\u0440 + \u0434\u043E \u0447\u043E\u0442\u0438\u0440\u044C\u043E\u0445 \u0441\u0443\u0441\u0456\u0434\u0456\u0432, \u044F\u043A \u043F\u043E\u043B\u043E\u0432\u0438\u043D\u0430 \u0431\u043E\u043C\u0431\u0438). \u0417\u043D\u0438\u0449\u0435\u043D\u0456 \u043A\u043B\u0456\u0442\u0438\u043D\u0438 \u043E\u0447\u043E\u043A \u043D\u0435 \u0434\u0430\u044E\u0442\u044C, \u0430 \u0434\u043E\u0431\u0443\u0434\u043E\u0432\u0430\u043D\u0456 \u0432\u0438\u0431\u0443\u0445\u043E\u043C \u043B\u0456\u043D\u0456\u0457 \u043E\u0434\u0440\u0430\u0437\u0443 \u043E\u0447\u0438\u0449\u0443\u044E\u0442\u044C\u0441\u044F. \u042F\u043A\u0449\u043E \u043F\u043E\u0437\u043D\u0430\u0447\u0435\u043D\u0430 \u0444\u0456\u0433\u0443\u0440\u0430 \u0444\u0456\u043A\u0441\u0443\u0454\u0442\u044C\u0441\u044F \u0431\u0435\u0437 \u043E\u0447\u0438\u0449\u0435\u043D\u043D\u044F \u043B\u0456\u043D\u0456\u0457, \u043F\u043E\u0437\u043D\u0430\u0447\u043A\u0430 \u0437\u043D\u0438\u043A\u0430\u0454. \u0417\u0430\u0432\u0436\u0434\u0438 \u0443\u0432\u0456\u043C\u043A\u043D\u0435\u043D\u043E - \u043F\u0435\u0440\u0435\u043C\u0438\u043A\u0430\u0447\u0430 \u043D\u0435\u043C\u0430\u0454.", de: "Manchmal erscheint eine L- oder J-Figur mit einer Markierung. Schlie\xDFe eine Linie mit dieser markierten Figur ab - und Godzilla kommt: Oben auf dem Board \xF6ffnet sich ein plusf\xF6rmiger Schlag (Mitte + bis zu vier Nachbarzellen, wie eine halbe Bombe). Entfernte Zellen geben keine Punkte; Reihen, die der Schlag vervollst\xE4ndigt, werden sofort geleert. Fixiert eine markierte Figur ohne Linienl\xF6schung, verliert sie die Markierung. Immer an - es gibt keinen Schalter.", fr: "Il arrive qu'une pi\xE8ce L ou J apparaisse marqu\xE9e. Compl\xE8te une ligne avec cette pi\xE8ce marqu\xE9e et Godzilla arrive : en haut de la grille, une explosion en forme de croix s'ouvre (centre + jusqu'\xE0 quatre voisins, comme une demi-bombe). Les cellules supprim\xE9es ne rapportent rien, et les lignes compl\xE9t\xE9es par l'explosion disparaissent aussit\xF4t. Une pi\xE8ce marqu\xE9e qui se verrouille sans compl\xE9ter de ligne perd sa marque. Toujours actif - il n'y a pas d'interrupteur.", es: "A veces una pieza L o J aparece marcada. Cierra una l\xEDnea con esa pieza marcada y llega Godzilla: en la parte superior del tablero se abre una explosi\xF3n en forma de cruz (centro + hasta cuatro vecinas, como media bomba). Las celdas eliminadas no dan puntos, y las filas que la explosi\xF3n complete se limpian al instante. Una pieza marcada que se fija sin limpiar una l\xEDnea pierde su marca. Siempre activado - no hay interruptor.", pt: "\xC0s vezes uma pe\xE7a L ou J surge marcada. Fecha uma linha com essa pe\xE7a marcada e o Godzilla chega: no topo do tabuleiro abre-se uma explos\xE3o em forma de cruz (centro + at\xE9 quatro vizinhas, como meia bomba). As c\xE9lulas removidas n\xE3o pontuam, e as linhas que a explos\xE3o completar somem na hora. Uma pe\xE7a marcada que trava sem limpar uma linha perde a marca. Sempre ligado - n\xE3o h\xE1 alternador.", tr: "Bazen L veya J par\xE7as\u0131 i\u015Faretli do\u011Far. \u0130\u015Faretli bu par\xE7ayla bir sat\u0131r kapat ve Godzilla gelir: tahtan\u0131n en \xFCst\xFCnde art\u0131 bi\xE7imli bir patlama a\xE7\u0131l\u0131r (merkez + en fazla d\xF6rt kom\u015Fu, yar\u0131m bomba gibi). Kald\u0131r\u0131lan h\xFCcreler puan vermez; patlaman\u0131n tamamlad\u0131\u011F\u0131 sat\u0131rlar an\u0131nda temizlenir. \u0130\u015Faretli par\xE7a sat\u0131r kapatmadan kilitlenirse i\u015Fareti kaybeder. Her zaman a\xE7\u0131k - d\xFC\u011Fme yok.", zh: "\u6709\u65F6 L \u6216 J \u65B9\u5757\u5E26\u6807\u8BB0\u3002\u7528\u6807\u8BB0\u65B9\u5757\u6D88\u9664\u4E00\u884C\uFF0CGodzilla \u5C31\u6765\u4E86\uFF1A\u68CB\u76D8\u9876\u90E8\u7206\u51FA\u5341\u5B57\u5F62\u7A7A\u6D1E\uFF08\u4E2D\u5FC3 + \u6700\u591A\u56DB\u4E2A\u90BB\u5C45\uFF0C\u50CF\u534A\u4E2A\u70B8\u5F39\uFF09\u3002\u79FB\u9664\u7684\u65B9\u683C\u4E0D\u52A0\u5206\uFF0C\u5B83\u8865\u9F50\u7684\u884C\u4F1A\u7ACB\u5373\u6D88\u884C\u3002\u5982\u679C\u6807\u8BB0\u65B9\u5757\u9501\u5B9A\u65F6\u6CA1\u6709\u6D88\u884C\uFF0C\u6807\u8BB0\u5C31\u4F1A\u6D88\u5931\u3002\u59CB\u7EC8\u5F00\u542F\u2014\u2014\u6CA1\u6709\u5F00\u5173\u3002", ja: "\u305F\u307E\u306B L \u307E\u305F\u306F J \u30D4\u30FC\u30B9\u306B\u30DE\u30FC\u30AF\u304C\u3064\u304F\u3053\u3068\u304C\u3042\u308A\u307E\u3059\u3002\u30DE\u30FC\u30AF\u306E\u3064\u3044\u305F\u30D4\u30FC\u30B9\u3067 1 \u5217\u3092\u6D88\u3059\u3068 Godzilla \u304C\u6765\u308B\uFF1A\u76E4\u306E\u6700\u4E0A\u306B\u5341\u5B57\u578B\u306E\u7206\u767A\u304C\u8D77\u304D\u308B\uFF08\u4E2D\u5FC3 + \u6700\u5927 4 \u3064\u306E\u96A3\u63A5\u3001\u534A\u5206\u306E\u30DC\u30E0\u306E\u3088\u3046\uFF09\u3002\u524A\u9664\u3055\u308C\u305F\u30DE\u30B9\u306F\u30B9\u30B3\u30A2\u3092\u7A3C\u304D\u307E\u305B\u3093\u3001\u7206\u767A\u304C\u88DC\u306A\u3063\u305F\u5217\u306F\u3059\u3050\u6D88\u3048\u307E\u3059\u3002\u30DE\u30FC\u30AF\u306E\u3064\u3044\u305F\u30D4\u30FC\u30B9\u304C\u5217\u3092\u6D88\u3055\u305A\u306B\u30D5\u30A3\u30C3\u30AF\u30B9\u3059\u308B\u3068\u3001\u30DE\u30FC\u30AF\u306F\u6D88\u3048\u307E\u3059\u3002\u5E38\u306B\u30AA\u30F3 - \u5207\u308A\u66FF\u3048\u306F\u3042\u308A\u307E\u305B\u3093\u3002", it: "A volte un pezzo L o J appare marcato. Chiudi una riga con quel pezzo marcato e arriva Godzilla: in cima al tabellone si apre un'esplosione a forma di croce (centro + fino a quattro vicini, come mezza bomba). Le celle rimosse non segnano punti e le righe completate dall'esplosione si puliscono subito. Un pezzo marcato che si blocca senza pulire una riga perde il marchio. Sempre attivo - non c'\xE8 nessun interruttore." },
       "help.controlsT": { ru: "\u0423\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0435", en: "Controls", uk: "\u041A\u0435\u0440\u0443\u0432\u0430\u043D\u043D\u044F", de: "Steuerung", fr: "Commandes", es: "Controles", pt: "Controles", tr: "Kontroller", zh: "\u64CD\u4F5C", ja: "\u64CD\u4F5C\u65B9\u6CD5", it: "Controlli" },
       "help.controls": { ru: "\u0421\u0435\u043D\u0441\u043E\u0440: \u0432\u043E\u0434\u0438\u0442\u044C \u0432\u043B\u0435\u0432\u043E-\u0432\u043F\u0440\u0430\u0432\u043E - \u0434\u0432\u0438\u0436\u0435\u043D\u0438\u0435, \u043F\u043E\u0442\u044F\u043D\u0443\u0442\u044C \u0432\u043D\u0438\u0437 - \u0443\u0441\u043A\u043E\u0440\u0435\u043D\u043D\u043E\u0435 \u043F\u0430\u0434\u0435\u043D\u0438\u0435, \u0442\u0430\u043F \u043F\u043E \u043F\u043E\u043B\u044E - \u043F\u043E\u0432\u043E\u0440\u043E\u0442. \u041A\u043B\u0430\u0432\u0438\u0448\u0438: \u0441\u0442\u0440\u0435\u043B\u043A\u0438 - \u0434\u0432\u0438\u0436\u0435\u043D\u0438\u0435, Up \u0438\u043B\u0438 X - \u043F\u043E\u0432\u043E\u0440\u043E\u0442, Z - \u043E\u0431\u0440\u0430\u0442\u043D\u044B\u0439 \u043F\u043E\u0432\u043E\u0440\u043E\u0442, Down - \u0443\u0441\u043A\u043E\u0440\u0435\u043D\u0438\u0435, Space - \u0441\u0431\u0440\u043E\u0441, C - \u0440\u0435\u0437\u0435\u0440\u0432, P - \u043F\u0430\u0443\u0437\u0430, R - \u0440\u0435\u0441\u0442\u0430\u0440\u0442, A = AUTO, V = SLIDE, Backspace = \u041E\u0422\u041C\u041E\u0422\u041A\u0410.", en: "Touch: drag left/right to move, pull down for soft drop, tap the board to rotate. Keys: Left/Right move, Up or X rotate, Z rotate back, Down soft drop, Space hard drop, C hold, P pause, R restart, A = AUTO, V = SLIDE, Backspace = REWIND.", uk: "\u0421\u0435\u043D\u0441\u043E\u0440: \u0432\u0435\u0441\u0442\u0438 \u0432\u043B\u0456\u0432\u043E-\u0432\u043F\u0440\u0430\u0432\u043E - \u0440\u0443\u0445, \u043F\u043E\u0442\u044F\u0433\u043D\u0443\u0442\u0438 \u0432\u043D\u0438\u0437 - \u043F\u0440\u0438\u0441\u043A\u043E\u0440\u0435\u043D\u0435 \u043F\u0430\u0434\u0456\u043D\u043D\u044F, \u0442\u0430\u043F \u043F\u043E \u043F\u043E\u043B\u044E - \u043F\u043E\u0432\u043E\u0440\u043E\u0442. \u041A\u043B\u0430\u0432\u0456\u0448\u0456: \u0441\u0442\u0440\u0456\u043B\u043A\u0438 - \u0440\u0443\u0445, Up \u0430\u0431\u043E X - \u043F\u043E\u0432\u043E\u0440\u043E\u0442, Z - \u0437\u0432\u043E\u0440\u043E\u0442\u043D\u0438\u0439 \u043F\u043E\u0432\u043E\u0440\u043E\u0442, Down - \u043F\u0440\u0438\u0441\u043A\u043E\u0440\u0435\u043D\u043D\u044F, Space - \u0441\u043A\u0438\u0434\u0430\u043D\u043D\u044F, C - \u0440\u0435\u0437\u0435\u0440\u0432, P - \u043F\u0430\u0443\u0437\u0430, R - \u0440\u0435\u0441\u0442\u0430\u0440\u0442, A = AUTO, V = SLIDE, Backspace = \u0412\u0406\u0414\u041C\u041E\u0422\u041A\u0410.", de: "Touch: links/rechts ziehen bewegt, nach unten ziehen ist Soft Drop, Tippen dreht. Tasten: Links/Rechts bewegen, Hoch oder X drehen, Z drehen zur\xFCck, Runter Soft Drop, Space harter Drop, C halten, P Pause, R Neustart, A = AUTO, V = SLIDE, Backspace = ZUR\xDCCKSPULEN.", fr: "Tactile : glisser \xE0 gauche/droite pour bouger, tirer vers le bas pour la chute rapide, tapoter pour pivoter. Touches : Gauche/Droite bougent, Haut ou X pivotent, Z pivote en sens inverse, Bas chute rapide, Espace chute imm\xE9diate, C r\xE9serve, P pause, R red\xE9marrer, A = AUTO, V = SLIDE, Backspace = REMBOBINER.", es: "T\xE1ctil: arrastra a izquierda/derecha para mover, tira hacia abajo para ca\xEDda r\xE1pida, toca para rotar. Teclas: Izquierda/Derecha mueven, Arriba o X rotan, Z rota al rev\xE9s, Abajo ca\xEDda r\xE1pida, Espacio ca\xEDda instant\xE1nea, C reserva, P pausa, R reinicio, A = AUTO, V = SLIDE, Backspace = REBOBINAR.", pt: "Toque: arraste para esquerda/direita para mover, puxe para baixo para queda r\xE1pida, toque para girar. Teclas: Esquerda/Direita movem, Cima ou X giram, Z gira ao contr\xE1rio, Baixo queda r\xE1pida, Espa\xE7o queda instant\xE2nea, C reserva, P pausa, R rein\xEDcio, A = AUTO, V = SLIDE, Backspace = REBOBINAR.", tr: "Dokunmatik: solda/sa\u011Fa s\xFCr\xFCkleyerek hareket et, a\u015Fa\u011F\u0131 \xE7ek h\u0131zl\u0131 d\xFC\u015F\xFC\u015F, dokun d\xF6nd\xFCr. Tu\u015Flar: Sol/Sa\u011F hareket, Up veya X d\xF6nd\xFCr\xFCr, Z ters d\xF6nd\xFCr\xFCr, Down h\u0131zl\u0131 d\xFC\u015F\xFC\u015F, Space an\u0131nda d\xFC\u015F\xFC\u015F, C yedek, P duraklat, R yeniden ba\u015Flat, A = AUTO, V = SLIDE, Backspace = GERI SAR.", zh: "\u89E6\u5C4F\uFF1A\u5DE6\u53F3\u62D6\u52A8\u79FB\u52A8\uFF0C\u4E0B\u62C9\u52A0\u901F\u4E0B\u843D\uFF0C\u70B9\u51FB\u68CB\u76D8\u65CB\u8F6C\u3002\u6309\u952E\uFF1A\u5DE6\u53F3\u79FB\u52A8\uFF0C\u4E0A\u6216 X \u65CB\u8F6C\uFF0CZ \u53CD\u5411\u65CB\u8F6C\uFF0C\u4E0B\u52A0\u901F\u4E0B\u843D\uFF0C\u7A7A\u683C\u786C\u964D\uFF0CC \u6682\u5B58\uFF0CP \u6682\u505C\uFF0CR \u91CD\u5F00\uFF0CA = AUTO\uFF0CV = SLIDE, Backspace = \u56DE\u9000\u3002", ja: "\u30BF\u30C3\u30C1\uFF1A\u5DE6\u53F3\u30C9\u30E9\u30C3\u30B0\u3067\u79FB\u52D5\u3001\u4E0B\u5F15\u3067\u30BD\u30D5\u30C8\u30C9\u30ED\u30C3\u30D7\u3001\u30BF\u30C3\u30D7\u3067\u56DE\u8EE2\u3002\u30AD\u30FC\uFF1A\u5DE6\u53F3\u3067\u79FB\u52D5\u3001Up \u307E\u305F\u306F X \u3067\u56DE\u8EE2\u3001Z \u3067\u9006\u56DE\u8EE2\u3001Down \u30BD\u30D5\u30C8\u30C9\u30ED\u30C3\u30D7\u3001Space \u30CF\u30FC\u30C9\u30C9\u30ED\u30C3\u30D7\u3001C \u30DB\u30FC\u30EB\u30C9\u3001P \u4E00\u6642\u505C\u6B62\u3001R \u518D\u958B\u3001A = AUTO\u3001V = SLIDE, Backspace = \u30EA\u30A2\u30A6\u30A4\u30F3\u30C9\u3002", it: "Touch: trascina a sinistra/destra per muovere, tira gi\xF9 per caduta rapida, tocca per ruotare. Tastiera: Sinistra/Destra muovono, Su o X ruotano, Z ruota al contrario, Gi\xF9 caduta rapida, Spazio caduta istantanea, C riserva, P pausa, R ricomincia, A = AUTO, V = SLIDE, Backspace = RIAVVOLGI." },
       "help.scoringT": { ru: "\u0411\u043E\u043D\u0443\u0441\u044B \u0437\u0430 \u043E\u0447\u043A\u0438", en: "Scoring depth", uk: "\u0411\u043E\u043D\u0443\u0441\u0438 \u0437\u0430 \u043E\u0447\u043A\u0438", de: "Punktbonusse", fr: "Bonus de score", es: "Bonus de puntos", pt: "B\xF4nus de pontos", tr: "Puan bonuslar\u0131", zh: "\u52A0\u5206\u6280\u5DE7", ja: "\u30B9\u30B3\u30A2\u30DC\u30FC\u30CA\u30B9", it: "Bonus punteggio" },
@@ -3307,6 +3563,8 @@ at init and on every language switch. -->
       setT("helpControls", "help.controls");
       setT("helpScoringT", "help.scoringT");
       setT("helpScoring", "help.scoring");
+      setT("helpGodzillaT", "help.godzillaT");
+      setT("helpGodzilla", "help.godzilla");
       const rwPiecesKnob = knob("rewindPieces");
       const rwHelpPieces = Number.isFinite(rwPiecesKnob) ? Math.max(1, Math.min(5, Math.floor(rwPiecesKnob))) : 5;
       const rwCapKnob = knob("rewindChargeCap");
@@ -4108,6 +4366,50 @@ at init and on every language switch. -->
         const rt = tNow - fx.refuseFx.t0;
         if (rt < 0 || rt >= 250) fx.refuseFx.t0 = 0;
       }
+      if (FX && fx.godzilla.t0) {
+        const gz = fx.godzilla;
+        const gt = tNow - gz.t0;
+        while (gz.beat < GZ_BEATS.length && gt >= GZ_BEATS[gz.beat]) {
+          const b = gz.beat++;
+          if (b === 0 || b === 2) {
+            fxShake(b === 0 ? 2.2 : 2.6, 150);
+            fx.dbg.godzillaStomp++;
+          } else if (b === 1 || b === 3) {
+            gz.roarT0 = tNow;
+            gz.ringT0 = tNow;
+            gz.ringX = gz.x0;
+            fx.dbg.godzillaRoar++;
+          } else {
+            gzBlast:
+              for (let i = 0; i < gz.n; i++) {
+                for (let s = 0; s < 3; s++) {
+                  let slot = null;
+                  for (const d of fx.debris) if (!d.t0) {
+                    slot = d;
+                    break;
+                  }
+                  if (!slot) break gzBlast;
+                  const k = i * 3 + s;
+                  const ang = k * 137.508 % 360 * Math.PI / 180;
+                  const sp = 120 + k * 53 % 120;
+                  slot.x = (gz.rx[i] + 0.5) * CELL;
+                  slot.y = (gz.ry[i] + 0.5) * CELL;
+                  slot.vx = Math.cos(ang) * sp;
+                  slot.vy = Math.sin(ang) * sp - 40;
+                  slot.t0 = tNow;
+                  slot.c = gz.rc[i];
+                  slot.sliver = false;
+                }
+              }
+            gz.waveT0 = tNow;
+            fx.dbg.godzillaBlast++;
+          }
+        }
+        if (gt >= GZ_MS) {
+          gz.t0 = 0;
+          fx.dbg.godzillaExpire++;
+        }
+      }
       if (FX && fx.rewindFx.t0) {
         const st = tNow - fx.rewindFx.t0;
         if (st < 0 || st >= 1400) fx.rewindFx.t0 = 0;
@@ -4299,6 +4601,123 @@ at init and on every language switch. -->
         if (v && py + y >= 0) cell(bctx, (px + x) * CELL, (py + y) * CELL, S.cur.c, CELL, popA);
       }));
       if (popWrapped) bctx.restore();
+      if (FX && S.cur.marked) {
+        const ga = (0.3 + 0.22 * (0.5 + 0.5 * Math.sin(performance.now() * 6e-3))) * FX;
+        bctx.globalAlpha = ga;
+        bctx.strokeStyle = GZ_GLOW;
+        bctx.lineWidth = 2;
+        const mm = S.cur.m;
+        for (let my = 0; my < mm.length; my++) {
+          const mrow = mm[my];
+          for (let mx = 0; mx < mrow.length; mx++)
+            if (mrow[mx] && py + my >= 0)
+              bctx.strokeRect((px + mx) * CELL + 1, (py + my) * CELL + 1, CELL - 3, CELL - 3);
+        }
+        bctx.globalAlpha = 1;
+        fx.dbg.markGlow++;
+      }
+    }
+    function drawGodzilla(tNow) {
+      const gz = fx.godzilla;
+      const t2 = tNow - gz.t0;
+      if (t2 < 0 || t2 >= GZ_MS) return;
+      let dxu = 0, alpha = 1;
+      if (t2 < GZ_SWEEP_MS) {
+        const q = 1 - t2 / GZ_SWEEP_MS;
+        dxu = -8 * q * q * q;
+      } else if (t2 > GZ_EXIT_AT) {
+        const u = (t2 - GZ_EXIT_AT) / (GZ_MS - GZ_EXIT_AT);
+        dxu = -9 * u;
+        alpha = 1 - u;
+      }
+      const ox = (gz.x0 + 0.5 + dxu) * CELL;
+      let roar = 0;
+      if (t2 >= GZ_BEATS[1]) roar += Math.exp(-(t2 - GZ_BEATS[1]) / 130);
+      if (t2 >= GZ_BEATS[3]) roar += Math.exp(-(t2 - GZ_BEATS[3]) / 130);
+      if (roar > 1) roar = 1;
+      bctx.fillStyle = GZ_DARK;
+      bctx.globalAlpha = alpha * FX;
+      gzPoly(bctx, GZ_TAIL, ox, 0);
+      gzPoly(bctx, GZ_BODY, ox, 0);
+      gzPoly(bctx, GZ_NECK, ox, 0);
+      gzPoly(bctx, GZ_LEGS, ox, 0);
+      gzPoly(bctx, GZ_HEAD, ox, 0);
+      const ja = 0.12 + 0.5 * roar;
+      const ca = Math.cos(ja), sa = Math.sin(ja);
+      const jpx = ox + 0.72 * CELL, jpy = 0.98 * CELL;
+      bctx.beginPath();
+      for (let i = 0; i < GZ_JAW.length; i += 2) {
+        const rx = GZ_JAW[i] - 0.72, ry = GZ_JAW[i + 1] - 0.98;
+        const wx = jpx + (rx * ca - ry * sa) * CELL;
+        const wy = jpy + (rx * sa + ry * ca) * CELL;
+        if (i === 0) bctx.moveTo(wx, wy);
+        else bctx.lineTo(wx, wy);
+      }
+      bctx.closePath();
+      bctx.fill();
+      bctx.globalAlpha = 0.5 * alpha * FX;
+      bctx.strokeStyle = GZ_RIM;
+      bctx.lineWidth = 2;
+      bctx.beginPath();
+      bctx.moveTo(ox + GZ_RIMLINE[0] * CELL, GZ_RIMLINE[1] * CELL);
+      for (let i = 2; i < GZ_RIMLINE.length; i += 2) bctx.lineTo(ox + GZ_RIMLINE[i] * CELL, GZ_RIMLINE[i + 1] * CELL);
+      bctx.stroke();
+      const pa = (0.3 + 0.55 * roar) * alpha * FX;
+      bctx.fillStyle = GZ_GLOW;
+      bctx.globalAlpha = pa * 0.35;
+      for (let i = 0; i < GZ_PLATES.length; i += 3) {
+        const bx = ox + GZ_PLATES[i] * CELL, by = GZ_PLATES[i + 1] * CELL, h = GZ_PLATES[i + 2] * CELL;
+        bctx.beginPath();
+        bctx.moveTo(bx - 0.42 * CELL, by + 0.06 * CELL);
+        bctx.lineTo(bx + 0.42 * CELL, by + 0.06 * CELL);
+        bctx.lineTo(bx, by - h * 1.25);
+        bctx.closePath();
+        bctx.fill();
+      }
+      bctx.globalAlpha = pa;
+      for (let i = 0; i < GZ_PLATES.length; i += 3) {
+        const bx = ox + GZ_PLATES[i] * CELL, by = GZ_PLATES[i + 1] * CELL, h = GZ_PLATES[i + 2] * CELL;
+        bctx.beginPath();
+        bctx.moveTo(bx - 0.26 * CELL, by + 0.05 * CELL);
+        bctx.lineTo(bx + 0.26 * CELL, by + 0.05 * CELL);
+        bctx.lineTo(bx, by - h);
+        bctx.closePath();
+        bctx.fill();
+      }
+      fx.dbg.godzillaDrawn++;
+      if (gz.roarT0) {
+        const rt = tNow - gz.roarT0;
+        if (rt >= 0 && rt < GZ_ROAR_MS) {
+          bctx.globalAlpha = 0.4 * (1 - rt / GZ_ROAR_MS) * FX;
+          bctx.fillStyle = "#ffffff";
+          bctx.fillRect(0, 0, COLS * CELL, ROWS * CELL);
+        }
+      }
+      if (gz.ringT0) {
+        const rt = tNow - gz.ringT0;
+        if (rt >= 0 && rt < GZ_RING_MS) {
+          const q = rt / GZ_RING_MS, e = 1 - Math.pow(1 - q, 3);
+          bctx.globalAlpha = 0.5 * (1 - q) * FX;
+          bctx.strokeStyle = GZ_GLOW;
+          bctx.lineWidth = 2.5;
+          bctx.beginPath();
+          bctx.arc((gz.ringX + 0.5) * CELL, 0, CELL * (0.5 + 4 * e), 0, Math.PI * 2);
+          bctx.stroke();
+        }
+      }
+      if (gz.waveT0) {
+        const wt = tNow - gz.waveT0;
+        if (wt >= 0 && wt < GZ_WAVE_MS) {
+          const q = wt / GZ_WAVE_MS, e = 1 - Math.pow(1 - q, 3);
+          bctx.globalAlpha = 0.45 * (1 - q) * FX;
+          bctx.strokeStyle = "#ffffff";
+          bctx.lineWidth = 2.5;
+          bctx.beginPath();
+          bctx.arc((gz.x0 + 0.5) * CELL, (gz.y0 + 0.5) * CELL, CELL * (0.5 + 3 * e), 0, Math.PI * 2);
+          bctx.stroke();
+        }
+      }
+      bctx.globalAlpha = 1;
     }
     function drawItemTelegraph(tNow) {
       bctx.setTransform(boardQ, 0, 0, boardQ, 0, 0);
@@ -4805,6 +5224,17 @@ at init and on every language switch. -->
           cell(bctx, bx, cy, v, CELL);
         }
       }
+      if (!FX && gzStatic.pending) {
+        gzStatic.pending = false;
+        bctx.globalAlpha = 0.85;
+        bctx.fillStyle = GZ_FLASH;
+        for (let i = 0; i < GZ_SITES.length; i += 2) {
+          const nx = gzStatic.x + GZ_SITES[i], ny = gzStatic.y + GZ_SITES[i + 1];
+          if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS)
+            bctx.fillRect(nx * CELL, ny * CELL, CELL - 1, CELL - 1);
+        }
+        bctx.globalAlpha = 1;
+      }
       if (FX && fx.lockN > 0) {
         bctx.globalCompositeOperation = "lighter";
         for (let i = 0; i < fx.lockN; i++) {
@@ -4822,6 +5252,7 @@ at init and on every language switch. -->
         bctx.globalCompositeOperation = "source-over";
         bctx.globalAlpha = 1;
       }
+      if (FX && fx.godzilla.t0) drawGodzilla(tNow);
       if (FX && fx.wave.t0) {
         const t2 = tNow - fx.wave.t0;
         if (t2 >= 0 && t2 < 260) {
