@@ -672,7 +672,8 @@ at init and on every language switch. -->
     milestoneEvery: 7,
     // TIME TRAVEL (TT2, TT-CONTEXT §8): charges are bought with coins DURING
     // the run (owner: «монеты + кап на ран»). rewindPieces = the depth per
-    // rewind (owner: 4-5 pieces, clamped 1..6 in play.js); rewindChargePrice =
+    // rewind (owner: 4-5 pieces, clamped 1..5 in play.js; extend: FIX-N4 -
+    // the bound max 6 was an unreachable depth, now aligned to the ring); rewindChargePrice =
     // coins per charge; rewindChargeCap = the hard per-run buy cap. Defaults
     // are STARTING points - the playtest cycle balances them. play.js reads
     // them with identical fallbacks, so registering changes nothing until the
@@ -704,8 +705,15 @@ at init and on every language switch. -->
     streakFreezeCap: [1, 5],
     streakBonus7: [0, 3e3],
     milestoneEvery: [3, 14],
-    // TT2: the tuner stays inside the owner's clamps (pieces 1..6 per play.js)
-    rewindPieces: [1, 6],
+    // TT2: the tuner stays inside the owner's clamps (pieces 1..5 per play.js).
+    // extend: FIX-N4: audit 2026-12-31 N4 - the bound max was 6 while the
+    // rewind ring (REWIND_RING_MAX=6 in src/sim/play.js) only ever yields an
+    // effective depth of 5 (current + 5 back): the declared max promised an
+    // unreachable depth. CLAMP chosen (the ring capacity is pinned by smoke
+    // scenario 151, not re-baselineable): the bound is now [1,5], so knob
+    // bound max == effective max depth. Keep in sync: bound max must equal
+    // REWIND_RING_MAX - 1 and the rewindPieces() clamp in src/sim/play.js.
+    rewindPieces: [1, 5],
     rewindChargePrice: [100, 2e3],
     rewindChargeCap: [1, 10]
   });
@@ -1113,7 +1121,8 @@ at init and on every language switch. -->
     const tspinClear = S.anim.depth && S.anim.tspin && S.anim.n >= 1 && S.anim.n <= 3;
     const difficult = S.anim.depth && (S.anim.n === 4 || tspinClear);
     const b2bApplied = difficult && S.b2bStreak > 0;
-    let base = SCORE.clear[S.anim.n];
+    const clearIdx = Math.min(S.anim.n, SCORE.clear.length - 1);
+    let base = SCORE.clear[clearIdx];
     if (tspinClear) base = SCORE.tspin[S.anim.n];
     let clearScore = base * (lvAtScore + 1);
     if (b2bApplied) {
@@ -1128,7 +1137,7 @@ at init and on every language switch. -->
       if (comboCount > 0) S.score += SCORE.combo * comboCount * (lvAtScore + 1);
       if (tspinClear) S.tspinCount++;
       if (gridView(S).every((row) => row.every((v) => !v))) {
-        S.score += SCORE.perfectClear[S.anim.n] * (lvAtScore + 1);
+        S.score += SCORE.perfectClear[Math.min(S.anim.n, SCORE.perfectClear.length - 1)] * (lvAtScore + 1);
         S.pcCount++;
         perfectClear = true;
       }
@@ -1181,565 +1190,6 @@ at init and on every language switch. -->
         return `entity ${id} Pos (${p.x},${p.y}) is not reflected in S.cells`;
     }
     return null;
-  }
-
-  // src/sim/items.js
-  function emit2(S, type, data) {
-    S.events.push({ type, data });
-  }
-  function bottomCavityRow(S) {
-    const g = gridView(S);
-    for (let y = ROWS - 1; y >= 2; y--) {
-      const row = g[y];
-      let x = 0;
-      while (x < COLS) {
-        if (row[x]) {
-          x++;
-          continue;
-        }
-        let b = x;
-        while (b < COLS && !row[b]) b++;
-        if (x > 0 && b < COLS) return y;
-        x = b;
-      }
-    }
-    return -1;
-  }
-  function bottomHoleyRow(S) {
-    const g = gridView(S);
-    for (let y = ROWS - 1; y >= 2; y--)
-      if (g[y].some((v) => v) && g[y].some((v) => !v)) return y;
-    return -1;
-  }
-  function itemTargetRow(S) {
-    const cav = bottomCavityRow(S);
-    if (cav >= 0) return cav;
-    const holey = bottomHoleyRow(S);
-    if (holey >= 0) return holey;
-    const g = gridView(S);
-    for (let y = ROWS - 1; y >= 0; y--) if (g[y].some((v) => v)) return y;
-    return -1;
-  }
-  function itemDefaultCursor(S, kind) {
-    const y = itemTargetRow(S);
-    if (y < 0) return { x: 4, y: ROWS - 1 };
-    if (kind === "cutter") return { x: 0, y };
-    const x = gridView(S)[y].findIndex((v) => !v);
-    if (x >= 0) return { x, y };
-    return { x: 4, y: ROWS - 1 };
-  }
-  function itemCursorClamp(x, y, kind) {
-    const kx = COLS - 1;
-    return {
-      x: Math.min(Math.max(0, Math.trunc(x) || 0), kx),
-      y: Math.min(Math.max(0, Math.trunc(y) || 0), ROWS - 1)
-    };
-  }
-  function itemPreviewCells(S) {
-    if (!S.itemTarget || !S.itemCursor) return [];
-    const out = [];
-    const { x, y } = S.itemCursor;
-    if (S.itemTarget === "bomb") {
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = x + dx, ny = y + dy;
-          if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS) out.push({ x: nx, y: ny });
-        }
-    } else {
-      for (let nx = 0; nx < COLS; nx++) out.push({ x: nx, y });
-    }
-    return out;
-  }
-  function setItemCursorSim(S, x, y, log) {
-    if (!S.itemTarget) return false;
-    S.itemCursor = itemCursorClamp(x, y, S.itemTarget);
-    log("c:" + S.itemCursor.x + "," + S.itemCursor.y);
-    return true;
-  }
-  function moveItemCursorSim(S, dx, dy, log) {
-    if (!S.itemTarget) return false;
-    S.itemCursor = itemCursorClamp(S.itemCursor.x + dx, S.itemCursor.y + dy, S.itemTarget);
-    log("c:" + S.itemCursor.x + "," + S.itemCursor.y);
-    return true;
-  }
-  function cancelItemTargetSim(S, log, deps) {
-    if (!S.itemTarget) return false;
-    if (S.itemTarget === "bomb") S.stockB++;
-    else S.stockC++;
-    S.itemTarget = null;
-    S.itemCursor = null;
-    if (deps.ui) deps.ui();
-    log("X");
-    return true;
-  }
-  function useItemSim(S, kind, log, deps) {
-    if (S.itemTarget) return false;
-    if (!S.running || S.paused || S.gameOver || S.anim || S.pendingLock) return false;
-    const have = kind === "bomb" ? S.stockB : kind === "cutter" ? S.stockC : 0;
-    if (have <= 0) return false;
-    if (itemTargetRow(S) < 0) {
-      emit2(S, "deny", kind);
-      return false;
-    }
-    if (kind === "bomb") S.stockB--;
-    else S.stockC--;
-    S.itemTarget = kind;
-    S.itemCursor = itemDefaultCursor(S, kind);
-    log("U:" + kind);
-    emit2(S, "itemArm");
-    if (deps.ui) deps.ui();
-    return true;
-  }
-  function applyItemEffectSim(S, kind) {
-    const cells = itemPreviewCells(S);
-    const removed = [];
-    const cols = /* @__PURE__ */ new Set();
-    for (const c of cells) {
-      const v = destroyCell(S, c.y * COLS + c.x, kind);
-      if (v) removed.push({ x: c.x, y: c.y, c: v });
-      cols.add(c.x);
-    }
-    let x0 = COLS, y0 = ROWS, x1 = -1, y1 = -1;
-    for (const c of cells) {
-      if (c.x < x0) x0 = c.x;
-      if (c.x > x1) x1 = c.x;
-      if (c.y < y0) y0 = c.y;
-      if (c.y > y1) y1 = c.y;
-    }
-    const bomb = kind === "bomb" && x1 >= x0;
-    const cut = kind === "cutter" && y1 >= y0;
-    const wobble = [];
-    if (cut) for (const cx of cols) {
-      let fell = 0;
-      for (let y = 0; y < y0; y++) if (cellKindAt(S, cx, y)) fell++;
-      if (fell > 0) wobble.push({ cx, fell });
-    }
-    for (const cx of cols) compactColumn(S, cx);
-    armCollapse(S);
-    const liftG = gridView(S);
-    if (S.cur && collideAt(liftG, S.cur.m, S.cur.x, S.cur.y)) {
-      let guard = 0;
-      while (collideAt(liftG, S.cur.m, S.cur.x, S.cur.y) && guard++ < ROWS * 2) S.cur.y--;
-    }
-    emit2(S, "itemHit", {
-      kind,
-      removed,
-      bomb,
-      cut,
-      bbox: { x0, y0, x1, y1 },
-      // debris family epicenter: bomb = radial shatter from the bbox center,
-      // cutter = sideways slivers (no epicenter)
-      epx: bomb ? (x0 + x1) / 2 : 0,
-      epy: bomb ? (y0 + y1) / 2 : 0,
-      wobble
-    });
-  }
-  function confirmItemTargetSim(S, log, deps) {
-    if (!S.itemTarget) return false;
-    applyItemEffectSim(S, S.itemTarget);
-    S.itemTarget = null;
-    S.itemCursor = null;
-    if (deps.ui) deps.ui();
-    log("F");
-    return true;
-  }
-  function railTapSim(S, kind, log, deps) {
-    if (S.itemTarget === kind) {
-      cancelItemTargetSim(S, log, deps);
-      return "cancel";
-    }
-    const have = kind === "bomb" ? S.stockB : S.stockC;
-    if (have > 0) {
-      if (useItemSim(S, kind, log, deps)) return "used";
-      emit2(S, "deny", kind);
-      return "denied-use";
-    }
-    const cap = kind === "bomb" ? deps.itemCap.bomb : deps.itemCap.cutter;
-    if (have >= cap) {
-      emit2(S, "deny", kind);
-      return "denied-cap";
-    }
-    const price = deps.itemPrice(kind);
-    if (!deps.walletSpend(price, "quickbuy:" + kind)) {
-      emit2(S, "deny", kind);
-      return "denied-funds";
-    }
-    if (kind === "bomb") S.stockB = 1;
-    else S.stockC = 1;
-    if (deps.ui) deps.ui();
-    log("q:" + kind);
-    if (useItemSim(S, kind, log, deps)) return "used-quick";
-    if (kind === "bomb") S.stockB = 0;
-    else S.stockC = 0;
-    deps.walletCredit(price, "refund");
-    deps.walletSave();
-    emit2(S, "deny", kind);
-    return "rolled-back";
-  }
-  function holdSim(S, log, deps) {
-    if (!S.running || S.paused || S.gameOver || S.anim || !S.cur) return "idle";
-    if (!S.canHold || !S.running || S.paused || S.gameOver || S.pendingLock) {
-      emit2(S, "denyHold");
-      return "denied";
-    }
-    log("C");
-    S.canHold = false;
-    const t = S.cur.type;
-    S.manualRot = false;
-    S.rotFlag = false;
-    if (S.holdType) {
-      const h = S.holdType;
-      S.holdType = t;
-      S.cur = deps.makePiece(h);
-      deps.syncHoldBox();
-      if (deps.collide(S.cur)) {
-        deps.endGame();
-        return "topped";
-      }
-      return "swapped";
-    }
-    S.holdType = t;
-    deps.syncHoldBox();
-    deps.spawn();
-    S.canHold = false;
-    return "held";
-  }
-
-  // src/sim/economy.js
-  function runScore(S) {
-    return S.running ? S.score : 0;
-  }
-  function itemPrice(S, kind) {
-    const base = kind === "bomb" ? knob("itemBombCost") : knob("itemCutterCost");
-    const step = Math.max(1, Math.trunc(knob("priceScoreStep")) || 1);
-    const steps = Math.floor(Math.max(0, runScore(S)) / step);
-    const mP = Math.round(Number(knob("priceStepMult")) * 1e3);
-    const rawM = base * (1e3 + steps * mP);
-    return Math.max(10, Math.floor((rawM + 5e3) / 1e4) * 10);
-  }
-  function walletEarnAdd(S, n, hooks) {
-    hooks.credit(n);
-    if (n > 0) hooks.bumpChip();
-  }
-  function syncWalletEarn(S, hooks) {
-    const delta = S.score - S.walletPaidThisRun;
-    if (delta <= 0) return;
-    S.walletPaidThisRun = S.score;
-    const m = Number(knob("earnMult"));
-    const mP = Math.round((isFinite(m) && m >= 0 ? m : 1) * 1e3);
-    const rawM = delta * mP + S.walletEarnCarry;
-    const pay = Math.floor(rawM / 1e3);
-    S.walletEarnCarry = rawM - pay * 1e3;
-    if (pay > 0) {
-      hooks.credit(pay);
-      hooks.saveThrottled();
-    }
-  }
-  function buySim(S, kind, n, hooks) {
-    if (kind !== "bomb" && kind !== "cutter") return false;
-    const want = Math.max(0, Math.floor(Number(n)) || 0);
-    if (!want) return false;
-    const have = kind === "bomb" ? S.loadoutB : S.loadoutC;
-    const cap = kind === "bomb" ? knob("itemBombCap") : knob("itemCutterCap");
-    const can = Math.min(want, cap - have);
-    if (can <= 0) return false;
-    const cost = can * itemPrice(S, kind);
-    if (!hooks.walletSpend(cost, "buy:" + kind)) return false;
-    if (kind === "bomb") S.loadoutB += can;
-    else S.loadoutC += can;
-    hooks.ui();
-    hooks.logBuy("b:" + kind + ":" + can);
-    return true;
-  }
-  function buyFreezeSim(S, freezes, hooks) {
-    const cap = Math.max(0, Math.trunc(Number(knob("streakFreezeCap"))) || 0);
-    if (freezes >= cap) return { ok: false, deny: "cap" };
-    const price = freezePrice();
-    if (!hooks.walletSpend(price, "freeze")) return { ok: false, deny: "funds" };
-    return { ok: true, price };
-  }
-
-  // levels/classic.json
-  var classic_default = {
-    id: "classic",
-    version: 1,
-    boardPreset: "10x20",
-    specials: [],
-    goals: [],
-    boss: null,
-    collapseTicks: 0
-  };
-
-  // levels/sprint.json
-  var sprint_default = {
-    id: "sprint",
-    version: 1,
-    boardPreset: "10x20",
-    specials: [],
-    goals: [],
-    boss: null,
-    collapseTicks: 0
-  };
-
-  // levels/daily.json
-  var daily_default = {
-    id: "daily",
-    version: 1,
-    boardPreset: "10x20",
-    specials: [],
-    goals: [],
-    boss: null,
-    collapseTicks: 0
-  };
-
-  // src/sim/rules.js
-  var LEVEL_RULES = Object.freeze({
-    classic: classic_default,
-    sprint: sprint_default,
-    daily: daily_default
-  });
-  function resolveRules(rulesId) {
-    return Object.prototype.hasOwnProperty.call(LEVEL_RULES, rulesId) ? LEVEL_RULES[rulesId] : LEVEL_RULES.classic;
-  }
-
-  // src/sim/step.js
-  function applyInputs(S, dt, h) {
-    return true;
-  }
-  function collapsing(S, dt, h) {
-    if (S.collapseTicks > 0) {
-      S.collapseTicks -= 1;
-      return true;
-    }
-    return false;
-  }
-  function phase(S, dt, h) {
-    if (S.pendingLock) {
-      S.pendingLock.ticks -= 1;
-      if (S.pendingLock.ticks <= 0) {
-        h.fxTrailClear();
-        S.pendingLock = null;
-        h.commitGlideLock();
-      }
-      return;
-    }
-    if (S.anim) {
-      S.anim.t += dt;
-      const k = Math.min(dt / 16.667, 3);
-      S.anim.parts.forEach((pt) => {
-        pt.x += pt.vx * k;
-        pt.y += pt.vy * k;
-        pt.vy += 0.12 * k;
-        pt.life -= 0.02 * k;
-      });
-      S.anim.ticksLeft -= 1;
-      if (S.anim.ticksLeft <= 0) h.finishClear();
-      return;
-    }
-    if (!S.cur) return;
-    S.dropTimer += 1;
-    if (S.dropTimer >= dropTicksFor(S.dropInterval, dt)) {
-      S.dropTimer = 0;
-      if (!collideAt(gridView(S), S.cur.m, S.cur.x, S.cur.y + 1)) {
-        S.cur.y++;
-        h.onGravityFall();
-      } else h.gravityLock();
-    }
-  }
-  function lock(S, dt, h) {
-    return true;
-  }
-  function cascade(S, dt, h) {
-    return true;
-  }
-  function boss(S, dt, h) {
-    return true;
-  }
-  function scoring(S, dt, h) {
-    return true;
-  }
-  function items(S, dt, h) {
-    return true;
-  }
-  function economy(S, dt, h) {
-    return true;
-  }
-  function spawn2(S, dt, h) {
-    return true;
-  }
-  function endCheck(S, dt, h) {
-    return true;
-  }
-  var SYSTEMS = [
-    applyInputs,
-    collapsing,
-    phase,
-    lock,
-    cascade,
-    boss,
-    scoring,
-    items,
-    economy,
-    spawn2,
-    endCheck
-  ];
-  function simStep(S, dt, h) {
-    if (S.paused || S.gameOver) return;
-    S.simTick += 1;
-    if (S.itemTarget) return;
-    let skipPhase = false;
-    for (let i = 0; i < SYSTEMS.length; i++) {
-      const sys = SYSTEMS[i];
-      if (sys === collapsing) {
-        skipPhase = collapsing(S, dt, h);
-        continue;
-      }
-      if (sys === phase && skipPhase) continue;
-      sys(S, dt, h);
-    }
-  }
-  function applyCode(code, h) {
-    switch (code) {
-      case "L":
-        h.move(-1);
-        break;
-      case "R":
-        h.move(1);
-        break;
-      case "W":
-        h.tryRotate(1);
-        break;
-      case "Q":
-        h.tryRotate(-1);
-        break;
-      case "S":
-        h.softDrop();
-        break;
-      case "H":
-        h.hardDrop();
-        break;
-      case "C":
-        h.doHold();
-        break;
-      case "A":
-        h.toggleAuto();
-        break;
-      case "V":
-        h.toggleSlide();
-        break;
-      case "F":
-        h.confirmItemTarget();
-        break;
-      case "X":
-        h.cancelItemTarget();
-        break;
-      // TT1 (§5): the rewind family. "P" = one charge bought at the knob price
-      // (price implicit - the knob read is the single source); "R:<n>" = a
-      // rewind of n pieces. NOTE the bare "R" above is move(1) - the R-family
-      // entry ALWAYS carries the ":<depth>" suffix, so the two never collide.
-      // Both handlers are injected (h.buyCharge/h.rewind): the shell REPLAY_HOOKS
-      // and the kernel headlessHooks twin the SAME play.js cores live on.
-      case "P":
-        h.buyCharge();
-        break;
-      default: {
-        const rm = /^R:(\d+)$/.exec(code);
-        if (rm) {
-          h.rewind(Number(rm[1]));
-          break;
-        }
-        const um = /^(U|q):(bomb|cutter)$/.exec(code);
-        if (um) {
-          if (um[1] === "U") h.useItem(um[2]);
-          else h.railTap(um[2]);
-          break;
-        }
-        const cm = /^c:(-?\d+),(-?\d+)$/.exec(code);
-        if (cm) {
-          h.setItemCursor(Number(cm[1]), Number(cm[2]));
-          break;
-        }
-        const bm = /^b:(bomb|cutter):(\d+)$/.exec(code);
-        if (bm) {
-          h.buy(bm[1], Number(bm[2]));
-          break;
-        }
-        break;
-      }
-    }
-  }
-  function replayLog(S, log, h) {
-    S.running = false;
-    S.autoMode = !!log.auto;
-    S.slideMode = !!log.slide;
-    h.syncAssistUi();
-    if (typeof log.hold === "boolean") h.applyHold(!!log.hold);
-    reseed(S, log.seed);
-    if (typeof log.rngState === "number") S.rngState = log.rngState | 0;
-    if (Array.isArray(log.pre)) for (const code of log.pre) applyCode(code, h);
-    if (log.mode === "sprint") h.startRun("sprint", Number(log.goal) > 0 ? Math.trunc(Number(log.goal)) : 40);
-    else if (log.mode === "daily") {
-      h.startRun("classic");
-      S.dailyMode = true;
-      S.dailyDate = log.date;
-    } else h.startRun("classic");
-    S.rules = resolveRules(typeof log.rulesId === "string" ? log.rulesId : log.mode === "sprint" ? "sprint" : log.mode === "daily" ? "daily" : "classic");
-    if (typeof log.wallet0 === "number") S.runStartWallet = Math.trunc(log.wallet0);
-    let unsettled = false;
-    if (typeof log.v === "number" && log.v >= 2) {
-      let target = 0;
-      for (const entry of log.log) {
-        const m = /^\+(\d+):([\s\S]+)$/.exec(entry);
-        const code = m ? m[2] : entry;
-        if (m) target += Number(m[1]);
-        if (target - S.simTick > 216e3) {
-          unsettled = true;
-          break;
-        }
-        while (S.simTick < target && !S.gameOver) h.step();
-        if (S.gameOver) break;
-        if (S.simTick < target) {
-          unsettled = true;
-          break;
-        }
-        applyCode(code, h);
-        if (/^R:\d+$/.test(code)) target = S.lastLogTick;
-      }
-      if (!unsettled) {
-        let guard = 0;
-        const drainEnd = () => S.gameOver || !S.running || !S.anim && !S.pendingLock && S.cur;
-        while (!drainEnd() && guard++ < 2e4) h.step();
-        if (!drainEnd()) unsettled = true;
-      }
-    } else {
-      const settled = () => S.gameOver || !S.running || !S.anim && !S.pendingLock && S.cur;
-      const step = () => {
-        if (S.pendingLock) {
-          h.fxTrailClear();
-          S.pendingLock = null;
-          h.commitGlideLock();
-          h.drain();
-          return;
-        }
-        h.stepLegacy();
-      };
-      for (const code of log.log) {
-        let guard = 0;
-        while (!settled() && guard++ < 2e4) step();
-        if (S.gameOver) break;
-        if (!settled()) {
-          unsettled = true;
-          break;
-        }
-        applyCode(code, h);
-      }
-      if (!unsettled) {
-        let guard = 0;
-        while (!settled() && guard++ < 2e4) step();
-        if (!settled()) unsettled = true;
-      }
-    }
-    return unsettled;
   }
 
   // src/sim/play.js
@@ -1947,7 +1397,7 @@ at init and on every language switch. -->
     S.pendingBuys = [];
     h.fxReset();
     S.running = true;
-    spawn3(S, h);
+    spawn2(S, h);
     h.onScore();
     h.startUi();
     h.startLoop();
@@ -1988,7 +1438,7 @@ at init and on every language switch. -->
     teardownRun(S, h);
     h.exitRun("sprintDone");
   }
-  function spawn3(S, h) {
+  function spawn2(S, h) {
     S.cur = makePiece(S, S.queue.shift());
     S.queue.push(takeFromBag(S));
     S.canHold = true;
@@ -2024,12 +1474,12 @@ at init and on every language switch. -->
     S.cur = null;
     h.lockTween();
     if (res.full.length) h.clearRows(res.full, res.tspinLock);
-    else spawn3(S, h);
+    else spawn2(S, h);
   }
   function doLock(S, h) {
     commitLock(S, lockSim(S), h);
   }
-  function lock2(S, h) {
+  function lock(S, h) {
     if (S.autoMode && !S.manualRot) {
       const b = curBest(S, h);
       if (b && applyBest(S, b, h)) {
@@ -2052,7 +1502,7 @@ at init and on every language switch. -->
         S.score += SCORE.softDropPoint;
         h.onScore();
       }
-    } else lock2(S, h);
+    } else lock(S, h);
   }
   function hardDrop(S, h) {
     if (!canAct(S)) return;
@@ -2072,7 +1522,7 @@ at init and on every language switch. -->
       doLock(S, h);
       return;
     }
-    lock2(S, h);
+    lock(S, h);
   }
   function finishClear(S, h) {
     h.slamFx();
@@ -2090,7 +1540,7 @@ at init and on every language switch. -->
     h.drain();
     h.onScore();
     S.anim = null;
-    spawn3(S, h);
+    spawn2(S, h);
   }
   function snapshotState(S) {
     const snap = {};
@@ -2107,27 +1557,31 @@ at init and on every language switch. -->
   var REWIND_RING_MAX = 6;
   var rewindRings = /* @__PURE__ */ new WeakMap();
   function pushSnapRing(S) {
-    let ring = rewindRings.get(S);
-    if (!ring) {
-      ring = [];
-      rewindRings.set(S, ring);
+    let rb = rewindRings.get(S);
+    if (!rb) {
+      rb = { entries: [], pend: 0 };
+      rewindRings.set(S, rb);
     }
-    ring.push({ snap: snapshotState(S), logLen: S.actLog.length });
-    if (ring.length > REWIND_RING_MAX) ring.shift();
+    if (rb.pend > 0) {
+      rb.entries.splice(rb.entries.length - rb.pend, rb.pend);
+      rb.pend = 0;
+    }
+    rb.entries.push({ snap: snapshotState(S), logLen: S.actLog.length });
+    if (rb.entries.length > REWIND_RING_MAX) rb.entries.shift();
   }
   function clearSnapRing(S) {
-    rewindRings.set(S, []);
+    rewindRings.set(S, { entries: [], pend: 0 });
   }
   function ringDepth(S) {
-    const r = rewindRings.get(S);
-    return r ? r.length : 0;
+    const rb = rewindRings.get(S);
+    return rb ? rb.entries.length : 0;
   }
   var REWIND_PIECES_DEFAULT = 5;
   var REWIND_PRICE_DEFAULT = 500;
   var REWIND_CAP_DEFAULT = 5;
   function rewindPieces() {
     const v = knob("rewindPieces");
-    return Number.isFinite(v) ? Math.max(1, Math.min(6, Math.floor(v))) : REWIND_PIECES_DEFAULT;
+    return Number.isFinite(v) ? Math.max(1, Math.min(5, Math.floor(v))) : REWIND_PIECES_DEFAULT;
   }
   function rewindPrice() {
     const v = knob("rewindChargePrice");
@@ -2154,11 +1608,12 @@ at init and on every language switch. -->
   function rewind(S, h, depth) {
     if (!S.running) return false;
     if (!(S.rewindCharges >= 1)) return false;
-    const ring = rewindRings.get(S);
-    if (!ring || ring.length < 2) return false;
+    const rb = rewindRings.get(S);
+    if (!rb || rb.entries.length < 2) return false;
     const want = Number.isFinite(Number(depth)) ? Math.floor(Number(depth)) : rewindPieces();
-    const d = Math.max(1, Math.min(want, ring.length - 1));
-    const target = ring[ring.length - 1 - d];
+    const d = Math.max(1, Math.min(want, rb.entries.length - 1));
+    const target = rb.entries[rb.entries.length - 1 - d];
+    rb.pend = d;
     const winEntries = S.actLog.slice(target.logLen);
     logAct(S, "R:" + d);
     const keepLog = S.actLog;
@@ -2167,7 +1622,7 @@ at init and on every language switch. -->
     const price = rewindPrice();
     for (const e of winEntries) {
       if (/(^|:)P$/.test(e)) {
-        S.walletPts -= price;
+        S.walletPts = Math.max(0, S.walletPts - price);
         S.rewindCharges += 1;
         S.rewindBuys += 1;
       } else if (/(^|:)R:\d+$/.test(e)) {
@@ -2178,6 +1633,568 @@ at init and on every language switch. -->
     S.rewindUsed = true;
     h.setDirty(true);
     return true;
+  }
+
+  // src/sim/items.js
+  function emit2(S, type, data) {
+    S.events.push({ type, data });
+  }
+  function bottomCavityRow(S) {
+    const g = gridView(S);
+    for (let y = ROWS - 1; y >= 2; y--) {
+      const row = g[y];
+      let x = 0;
+      while (x < COLS) {
+        if (row[x]) {
+          x++;
+          continue;
+        }
+        let b = x;
+        while (b < COLS && !row[b]) b++;
+        if (x > 0 && b < COLS) return y;
+        x = b;
+      }
+    }
+    return -1;
+  }
+  function bottomHoleyRow(S) {
+    const g = gridView(S);
+    for (let y = ROWS - 1; y >= 2; y--)
+      if (g[y].some((v) => v) && g[y].some((v) => !v)) return y;
+    return -1;
+  }
+  function itemTargetRow(S) {
+    const cav = bottomCavityRow(S);
+    if (cav >= 0) return cav;
+    const holey = bottomHoleyRow(S);
+    if (holey >= 0) return holey;
+    const g = gridView(S);
+    for (let y = ROWS - 1; y >= 0; y--) if (g[y].some((v) => v)) return y;
+    return -1;
+  }
+  function itemDefaultCursor(S, kind) {
+    const y = itemTargetRow(S);
+    if (y < 0) return { x: 4, y: ROWS - 1 };
+    if (kind === "cutter") return { x: 0, y };
+    const x = gridView(S)[y].findIndex((v) => !v);
+    if (x >= 0) return { x, y };
+    return { x: 4, y: ROWS - 1 };
+  }
+  function itemCursorClamp(x, y, kind) {
+    const kx = COLS - 1;
+    return {
+      x: Math.min(Math.max(0, Math.trunc(x) || 0), kx),
+      y: Math.min(Math.max(0, Math.trunc(y) || 0), ROWS - 1)
+    };
+  }
+  function itemPreviewCells(S) {
+    if (!S.itemTarget || !S.itemCursor) return [];
+    const out = [];
+    const { x, y } = S.itemCursor;
+    if (S.itemTarget === "bomb") {
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS) out.push({ x: nx, y: ny });
+        }
+    } else {
+      for (let nx = 0; nx < COLS; nx++) out.push({ x: nx, y });
+    }
+    return out;
+  }
+  function setItemCursorSim(S, x, y, log) {
+    if (!S.itemTarget) return false;
+    S.itemCursor = itemCursorClamp(x, y, S.itemTarget);
+    log("c:" + S.itemCursor.x + "," + S.itemCursor.y);
+    return true;
+  }
+  function moveItemCursorSim(S, dx, dy, log) {
+    if (!S.itemTarget) return false;
+    S.itemCursor = itemCursorClamp(S.itemCursor.x + dx, S.itemCursor.y + dy, S.itemTarget);
+    log("c:" + S.itemCursor.x + "," + S.itemCursor.y);
+    return true;
+  }
+  function cancelItemTargetSim(S, log, deps) {
+    if (!S.itemTarget) return false;
+    if (S.itemTarget === "bomb") S.stockB++;
+    else S.stockC++;
+    S.itemTarget = null;
+    S.itemCursor = null;
+    if (deps.ui) deps.ui();
+    log("X");
+    return true;
+  }
+  function useItemSim(S, kind, log, deps) {
+    if (S.itemTarget) return false;
+    if (!S.running || S.paused || S.gameOver || S.anim || S.pendingLock) return false;
+    const have = kind === "bomb" ? S.stockB : kind === "cutter" ? S.stockC : 0;
+    if (have <= 0) return false;
+    if (itemTargetRow(S) < 0) {
+      emit2(S, "deny", kind);
+      return false;
+    }
+    if (kind === "bomb") S.stockB--;
+    else S.stockC--;
+    S.itemTarget = kind;
+    S.itemCursor = itemDefaultCursor(S, kind);
+    log("U:" + kind);
+    emit2(S, "itemArm");
+    if (deps.ui) deps.ui();
+    return true;
+  }
+  function applyItemEffectSim(S, kind) {
+    const cells = itemPreviewCells(S);
+    const removed = [];
+    const cols = /* @__PURE__ */ new Set();
+    for (const c of cells) {
+      const v = destroyCell(S, c.y * COLS + c.x, kind);
+      if (v) removed.push({ x: c.x, y: c.y, c: v });
+      cols.add(c.x);
+    }
+    let x0 = COLS, y0 = ROWS, x1 = -1, y1 = -1;
+    for (const c of cells) {
+      if (c.x < x0) x0 = c.x;
+      if (c.x > x1) x1 = c.x;
+      if (c.y < y0) y0 = c.y;
+      if (c.y > y1) y1 = c.y;
+    }
+    const bomb = kind === "bomb" && x1 >= x0;
+    const cut = kind === "cutter" && y1 >= y0;
+    const wobble = [];
+    if (cut) for (const cx of cols) {
+      let fell = 0;
+      for (let y = 0; y < y0; y++) if (cellKindAt(S, cx, y)) fell++;
+      if (fell > 0) wobble.push({ cx, fell });
+    }
+    for (const cx of cols) compactColumn(S, cx);
+    armCollapse(S);
+    const full = fullRows(gridView(S));
+    if (full.length) startClearSim(S, full, false, [], SIM_DT);
+    const liftG = gridView(S);
+    if (S.cur && collideAt(liftG, S.cur.m, S.cur.x, S.cur.y)) {
+      let guard = 0;
+      while (collideAt(liftG, S.cur.m, S.cur.x, S.cur.y) && guard++ < ROWS * 2) S.cur.y--;
+    }
+    emit2(S, "itemHit", {
+      kind,
+      removed,
+      bomb,
+      cut,
+      bbox: { x0, y0, x1, y1 },
+      // debris family epicenter: bomb = radial shatter from the bbox center,
+      // cutter = sideways slivers (no epicenter)
+      epx: bomb ? (x0 + x1) / 2 : 0,
+      epy: bomb ? (y0 + y1) / 2 : 0,
+      wobble
+    });
+  }
+  function confirmItemTargetSim(S, log, deps) {
+    if (!S.itemTarget) return false;
+    applyItemEffectSim(S, S.itemTarget);
+    S.itemTarget = null;
+    S.itemCursor = null;
+    if (deps.ui) deps.ui();
+    log("F");
+    return true;
+  }
+  function railTapSim(S, kind, log, deps) {
+    if (S.itemTarget === kind) {
+      cancelItemTargetSim(S, log, deps);
+      return "cancel";
+    }
+    const have = kind === "bomb" ? S.stockB : S.stockC;
+    if (have > 0) {
+      if (useItemSim(S, kind, log, deps)) return "used";
+      emit2(S, "deny", kind);
+      return "denied-use";
+    }
+    const cap = kind === "bomb" ? deps.itemCap.bomb : deps.itemCap.cutter;
+    if (have >= cap) {
+      emit2(S, "deny", kind);
+      return "denied-cap";
+    }
+    const price = deps.itemPrice(kind);
+    if (!deps.walletSpend(price, "quickbuy:" + kind)) {
+      emit2(S, "deny", kind);
+      return "denied-funds";
+    }
+    if (kind === "bomb") S.stockB = 1;
+    else S.stockC = 1;
+    if (deps.ui) deps.ui();
+    log("q:" + kind);
+    if (useItemSim(S, kind, log, deps)) return "used-quick";
+    if (kind === "bomb") S.stockB = 0;
+    else S.stockC = 0;
+    deps.walletCredit(price, "refund");
+    deps.walletSave();
+    emit2(S, "deny", kind);
+    return "rolled-back";
+  }
+  function holdSim(S, log, deps) {
+    if (!S.running || S.paused || S.gameOver || S.anim || !S.cur) return "idle";
+    if (!S.canHold || !S.running || S.paused || S.gameOver || S.pendingLock) {
+      emit2(S, "denyHold");
+      return "denied";
+    }
+    log("C");
+    S.canHold = false;
+    const t = S.cur.type;
+    S.manualRot = false;
+    S.rotFlag = false;
+    if (S.holdType) {
+      const h = S.holdType;
+      S.holdType = t;
+      S.cur = deps.makePiece(h);
+      S.dropTimer = 0;
+      deps.syncHoldBox();
+      if (deps.collide(S.cur)) {
+        deps.endGame();
+        return "topped";
+      }
+      return "swapped";
+    }
+    S.holdType = t;
+    deps.syncHoldBox();
+    deps.spawn();
+    S.canHold = false;
+    return "held";
+  }
+
+  // src/sim/economy.js
+  function runScore(S) {
+    return S.running ? S.score : 0;
+  }
+  function itemPrice(S, kind) {
+    const base = kind === "bomb" ? knob("itemBombCost") : knob("itemCutterCost");
+    const step = Math.max(1, Math.trunc(knob("priceScoreStep")) || 1);
+    const steps = Math.floor(Math.max(0, runScore(S)) / step);
+    const mP = Math.round(Number(knob("priceStepMult")) * 1e3);
+    const rawM = base * (1e3 + steps * mP);
+    return Math.max(10, Math.floor((rawM + 5e3) / 1e4) * 10);
+  }
+  function walletEarnAdd(S, n, hooks) {
+    hooks.credit(n);
+    if (n > 0) hooks.bumpChip();
+  }
+  function syncWalletEarn(S, hooks) {
+    const delta = S.score - S.walletPaidThisRun;
+    if (delta <= 0) return;
+    S.walletPaidThisRun = S.score;
+    const m = Number(knob("earnMult"));
+    const mP = Math.round((isFinite(m) && m >= 0 ? m : 1) * 1e3);
+    const rawM = delta * mP + S.walletEarnCarry;
+    const pay = Math.floor(rawM / 1e3);
+    S.walletEarnCarry = rawM - pay * 1e3;
+    if (pay > 0) {
+      hooks.credit(pay);
+      hooks.saveThrottled();
+    }
+  }
+  function buySim(S, kind, n, hooks) {
+    if (kind !== "bomb" && kind !== "cutter") return false;
+    const want = Math.max(0, Math.floor(Number(n)) || 0);
+    if (!want) return false;
+    const have = kind === "bomb" ? S.loadoutB : S.loadoutC;
+    const cap = kind === "bomb" ? knob("itemBombCap") : knob("itemCutterCap");
+    const can = Math.min(want, cap - have);
+    if (can <= 0) return false;
+    const cost = can * itemPrice(S, kind);
+    if (!hooks.walletSpend(cost, "buy:" + kind)) return false;
+    if (kind === "bomb") S.loadoutB += can;
+    else S.loadoutC += can;
+    hooks.ui();
+    hooks.logBuy("b:" + kind + ":" + can);
+    return true;
+  }
+  function buyFreezeSim(S, freezes, hooks) {
+    const cap = Math.max(0, Math.trunc(Number(knob("streakFreezeCap"))) || 0);
+    if (freezes >= cap) return { ok: false, deny: "cap" };
+    const price = freezePrice();
+    if (!hooks.walletSpend(price, "freeze")) return { ok: false, deny: "funds" };
+    return { ok: true, price };
+  }
+
+  // levels/classic.json
+  var classic_default = {
+    id: "classic",
+    version: 1,
+    boardPreset: "10x20",
+    specials: [],
+    goals: [],
+    boss: null,
+    collapseTicks: 0
+  };
+
+  // levels/sprint.json
+  var sprint_default = {
+    id: "sprint",
+    version: 1,
+    boardPreset: "10x20",
+    specials: [],
+    goals: [],
+    boss: null,
+    collapseTicks: 0
+  };
+
+  // levels/daily.json
+  var daily_default = {
+    id: "daily",
+    version: 1,
+    boardPreset: "10x20",
+    specials: [],
+    goals: [],
+    boss: null,
+    collapseTicks: 0
+  };
+
+  // src/sim/rules.js
+  var LEVEL_RULES = Object.freeze({
+    classic: classic_default,
+    sprint: sprint_default,
+    daily: daily_default
+  });
+  function resolveRules(rulesId) {
+    return Object.prototype.hasOwnProperty.call(LEVEL_RULES, rulesId) ? LEVEL_RULES[rulesId] : LEVEL_RULES.classic;
+  }
+
+  // src/sim/step.js
+  function applyInputs(S, dt, h) {
+    return true;
+  }
+  function collapsing(S, dt, h) {
+    if (S.collapseTicks > 0) {
+      S.collapseTicks -= 1;
+      return true;
+    }
+    return false;
+  }
+  function phase(S, dt, h) {
+    if (S.pendingLock) {
+      S.pendingLock.ticks -= 1;
+      if (S.pendingLock.ticks <= 0) {
+        h.fxTrailClear();
+        S.pendingLock = null;
+        h.commitGlideLock();
+      }
+      return;
+    }
+    if (S.anim) {
+      S.anim.t += dt;
+      const k = Math.min(dt / 16.667, 3);
+      S.anim.parts.forEach((pt) => {
+        pt.x += pt.vx * k;
+        pt.y += pt.vy * k;
+        pt.vy += 0.12 * k;
+        pt.life -= 0.02 * k;
+      });
+      S.anim.ticksLeft -= 1;
+      if (S.anim.ticksLeft <= 0) h.finishClear();
+      return;
+    }
+    if (!S.cur) return;
+    S.dropTimer += 1;
+    if (S.dropTimer >= dropTicksFor(S.dropInterval, dt)) {
+      S.dropTimer = 0;
+      if (!collideAt(gridView(S), S.cur.m, S.cur.x, S.cur.y + 1)) {
+        S.cur.y++;
+        h.onGravityFall();
+      } else h.gravityLock();
+    }
+  }
+  function lock2(S, dt, h) {
+    return true;
+  }
+  function cascade(S, dt, h) {
+    return true;
+  }
+  function boss(S, dt, h) {
+    return true;
+  }
+  function scoring(S, dt, h) {
+    return true;
+  }
+  function items(S, dt, h) {
+    return true;
+  }
+  function economy(S, dt, h) {
+    return true;
+  }
+  function spawn3(S, dt, h) {
+    return true;
+  }
+  function endCheck(S, dt, h) {
+    return true;
+  }
+  var SYSTEMS = [
+    applyInputs,
+    collapsing,
+    phase,
+    lock2,
+    cascade,
+    boss,
+    scoring,
+    items,
+    economy,
+    spawn3,
+    endCheck
+  ];
+  function simStep(S, dt, h) {
+    if (S.paused || S.gameOver) return;
+    S.simTick += 1;
+    if (S.itemTarget) return;
+    let skipPhase = false;
+    for (let i = 0; i < SYSTEMS.length; i++) {
+      const sys = SYSTEMS[i];
+      if (sys === collapsing) {
+        skipPhase = collapsing(S, dt, h);
+        continue;
+      }
+      if (sys === phase && skipPhase) continue;
+      sys(S, dt, h);
+    }
+  }
+  function applyCode(code, h) {
+    switch (code) {
+      case "L":
+        h.move(-1);
+        break;
+      case "R":
+        h.move(1);
+        break;
+      case "W":
+        h.tryRotate(1);
+        break;
+      case "Q":
+        h.tryRotate(-1);
+        break;
+      case "S":
+        h.softDrop();
+        break;
+      case "H":
+        h.hardDrop();
+        break;
+      case "C":
+        h.doHold();
+        break;
+      case "A":
+        h.toggleAuto();
+        break;
+      case "V":
+        h.toggleSlide();
+        break;
+      case "F":
+        h.confirmItemTarget();
+        break;
+      case "X":
+        h.cancelItemTarget();
+        break;
+      // TT1 (§5): the rewind family. "P" = one charge bought at the knob price
+      // (price implicit - the knob read is the single source); "R:<n>" = a
+      // rewind of n pieces. NOTE the bare "R" above is move(1) - the R-family
+      // entry ALWAYS carries the ":<depth>" suffix, so the two never collide.
+      // Both handlers are injected (h.buyCharge/h.rewind): the shell REPLAY_HOOKS
+      // and the kernel headlessHooks twin the SAME play.js cores live on.
+      case "P":
+        h.buyCharge();
+        break;
+      default: {
+        const rm = /^R:(\d+)$/.exec(code);
+        if (rm) {
+          h.rewind(Number(rm[1]));
+          break;
+        }
+        const um = /^(U|q):(bomb|cutter)$/.exec(code);
+        if (um) {
+          if (um[1] === "U") h.useItem(um[2]);
+          else h.railTap(um[2]);
+          break;
+        }
+        const cm = /^c:(-?\d+),(-?\d+)$/.exec(code);
+        if (cm) {
+          h.setItemCursor(Number(cm[1]), Number(cm[2]));
+          break;
+        }
+        const bm = /^b:(bomb|cutter):(\d+)$/.exec(code);
+        if (bm) {
+          h.buy(bm[1], Number(bm[2]));
+          break;
+        }
+        break;
+      }
+    }
+  }
+  function replayLog(S, log, h) {
+    S.running = false;
+    S.autoMode = !!log.auto;
+    S.slideMode = !!log.slide;
+    h.syncAssistUi();
+    if (typeof log.hold === "boolean") h.applyHold(!!log.hold);
+    reseed(S, log.seed);
+    if (typeof log.rngState === "number") S.rngState = log.rngState | 0;
+    if (Array.isArray(log.pre)) for (const code of log.pre) applyCode(code, h);
+    if (log.mode === "sprint") h.startRun("sprint", Number(log.goal) > 0 ? Math.trunc(Number(log.goal)) : 40);
+    else if (log.mode === "daily") {
+      h.startRun("classic");
+      S.dailyMode = true;
+      S.dailyDate = log.date;
+    } else h.startRun("classic");
+    S.rules = resolveRules(typeof log.rulesId === "string" ? log.rulesId : log.mode === "sprint" ? "sprint" : log.mode === "daily" ? "daily" : "classic");
+    if (typeof log.wallet0 === "number") S.runStartWallet = Math.trunc(log.wallet0);
+    let unsettled = false;
+    if (typeof log.v === "number" && log.v >= 2) {
+      let target = 0;
+      for (const entry of log.log) {
+        const m = /^\+(\d+):([\s\S]+)$/.exec(entry);
+        const code = m ? m[2] : entry;
+        if (m) target += Number(m[1]);
+        if (target - S.simTick > 216e3) {
+          unsettled = true;
+          break;
+        }
+        while (S.simTick < target && !S.gameOver) h.step();
+        if (S.gameOver) break;
+        if (S.simTick < target) {
+          unsettled = true;
+          break;
+        }
+        applyCode(code, h);
+        if (/^R:\d+$/.test(code)) target = S.lastLogTick;
+      }
+      if (!unsettled) {
+        let guard = 0;
+        const drainEnd = () => S.gameOver || !S.running || !S.anim && !S.pendingLock && S.cur;
+        while (!drainEnd() && guard++ < 2e4) h.step();
+        if (!drainEnd()) unsettled = true;
+      }
+    } else {
+      const settled = () => S.gameOver || !S.running || !S.anim && !S.pendingLock && S.cur;
+      const step = () => {
+        if (S.pendingLock) {
+          h.fxTrailClear();
+          S.pendingLock = null;
+          h.commitGlideLock();
+          h.drain();
+          return;
+        }
+        h.stepLegacy();
+      };
+      for (const code of log.log) {
+        let guard = 0;
+        while (!settled() && guard++ < 2e4) step();
+        if (S.gameOver) break;
+        if (!settled()) {
+          unsettled = true;
+          break;
+        }
+        applyCode(code, h);
+      }
+      if (!unsettled) {
+        let guard = 0;
+        while (!settled() && guard++ < 2e4) step();
+        if (!settled()) unsettled = true;
+      }
+    }
+    return unsettled;
   }
 
   // src/shell.js
@@ -2558,6 +2575,7 @@ at init and on every language switch. -->
     }
     function tapeRecord() {
       if (!FX || S.replaying || !S.running || !S.world) return;
+      if (tapeTrimPend && !rwPlaying() && S.cur && S.cur !== tapeCurRef) tapeConsumeTrim();
       const f = tapeFrameOf();
       if (tapeFrames.length && tapeSame(tapeFrames[tapeFrames.length - 1], f)) return;
       tapeFrames.push(f);
@@ -2588,6 +2606,17 @@ at init and on every language switch. -->
       tapeMarks.length = 0;
       tapeCurRef = null;
       tapeMismatch = 0;
+      tapeTrimPend = null;
+    }
+    let tapeTrimPend = null;
+    function tapeConsumeTrim() {
+      if (!tapeTrimPend || rwPlaying()) return;
+      const { mark, frame } = tapeTrimPend;
+      tapeTrimPend = null;
+      const mi = tapeMarks.indexOf(mark);
+      if (mi >= 0) tapeMarks.length = mi + 1;
+      const fi = tapeFrames.indexOf(frame);
+      if (fi >= 0) tapeFrames.splice(fi + 1);
     }
     let tapePlay = null;
     function tapeEase(u) {
@@ -2632,25 +2661,28 @@ at init and on every language switch. -->
       }
       return f.score === S.score;
     }
-    function tapeStart(depth) {
+    function tapeStart(depth, ringDepthBefore) {
       tapePlay = null;
       tapeCurRef = S.cur;
       if (!FX) return;
+      const rd = Number.isFinite(ringDepthBefore) ? Math.floor(ringDepthBefore) : ringDepth(S);
       const kv = knob("rewindPieces");
       const knobN = Number.isFinite(kv) ? Math.max(1, Math.min(6, Math.floor(kv))) : 5;
       const want = Number.isFinite(Number(depth)) ? Math.floor(Number(depth)) : knobN;
-      const d = Math.max(1, Math.min(want, ringDepth(S) - 1));
+      const d = Math.max(1, Math.min(want, rd - 1));
       if (tapeMarks.length < d + 1) {
         tapeMismatchHit();
         return;
       }
-      const to = tapeMarks[tapeMarks.length - 1 - d].frameIndex;
+      const markIdx = tapeMarks.length - 1 - d;
+      const to = tapeMarks[markIdx].frameIndex;
       const frame = tapeFrames[to];
       if (!frame || !tapeFrameMatchesS(frame)) {
         tapeMismatchHit();
         return;
       }
       tapePlay = { from: tapeFrames.length - 1, to, t0: performance.now(), dur: optsRewindDurationMs() };
+      tapeTrimPend = { mark: tapeMarks[markIdx], frame };
     }
     function tapeScoreTick() {
       if (!tapePlay) return;
@@ -2921,6 +2953,13 @@ at init and on every language switch. -->
       "rewind.deny.funds": { ru: "\u043C\u0430\u043B\u043E \u043C\u043E\u043D\u0435\u0442", en: "no coins", uk: "\u043D\u0435\u0432\u0430\u0442\u043A\u043E \u043C\u043E\u043D\u0435\u0442", de: "zu wenig M\xFCnzen", fr: "pas assez de coins", es: "monedas insuficientes", pt: "moedas insuficientes", tr: "yeterli coin yok", zh: "\u91D1\u5E01\u4E0D\u8DB3", ja: "\u30B3\u30A4\u30F3\u4E0D\u8DB3", it: "monete insufficiente" },
       "rewind.deny.cap": { ru: "\u043A\u0430\u043F \u043D\u0430 \u0440\u0430\u043D", en: "run cap", uk: "\u043B\u0456\u043C\u0456\u0442 \u0437\u0430 \u0440\u0430\u043D", de: "Run-Limit", fr: "limite de run", es: "l\xEDmite de run", pt: "limite de run", tr: "run limiti", zh: "\u672C\u5C40\u4E0A\u9650", ja: "\u4ECA\u56DE\u4E0A\u9650", it: "limite di run" },
       "rewind.deny.history": { ru: "\u043D\u0435\u0447\u0435\u0433\u043E \u043E\u0442\u043C\u0430\u0442\u044B\u0432\u0430\u0442\u044C", en: "no history", uk: "\u043D\u0456\u0447\u043E\u0433\u043E \u0432\u0456\u0434\u043C\u043E\u0442\u0443\u0432\u0430\u0442\u0438", de: "nichts zur\xFCckspulen", fr: "rien \xE0 rembobiner", es: "nada que rebobinar", pt: "nada para rebobinar", tr: "gerile sar\u0131lacak bir \u015Fey yok", zh: "\u6CA1\u6709\u5386\u53F2", ja: "\u6B74\u53F2\u306A\u3057", it: "niente da riavvolgere" },
+      // extend: FIX-P3 (audit 2026-12-31 P3, RULING: UNIFY THE DENY FAMILY): the
+      // guard-chain reason - a rail rewind tap refused WHILE a run is live
+      // (paused / anim / mid-aim / repeat during the tape) reads THIS on the
+      // price tag, the same family as the cap/funds/history reasons above. An
+      // idle tap outside a run stays ring-only (the TT2 KeyC ruling, untouched).
+      // zh/ja via \u escapes (the edit pipeline mangles CJK - TT2/TT6 precedent).
+      "rewind.deny.busy": { ru: "\u043D\u0435 \u0441\u0435\u0439\u0447\u0430\u0441", en: "not now", uk: "\u043D\u0435 \u0437\u0430\u0440\u0430\u0437", de: "nicht jetzt", fr: "pas maintenant", es: "ahora no", pt: "agora n\xE3o", tr: "\u015Fimdi de\u011Fil", zh: "\u73B0\u5728\u4E0D\u884C", ja: "\u4ECA\u3067\u306F\u306A\u3044", it: "adesso no" },
       // TT4 (time travel help): the rewind explainer section of the settings
       // panel (markup: helpRewindT/helpRewind). {pieces}/{cap} are injected by
       // applyI18n from the KNOBS (same clamps as play.js). Title mirrors
@@ -3731,7 +3770,7 @@ at init and on every language switch. -->
     const GLIDE_MS2 = GLIDE_MS;
     const TRAIL_A = [0.1, 0.07];
     function spawn4() {
-      spawn3(S, PLAY_HOOKS);
+      spawn2(S, PLAY_HOOKS);
     }
     function buildClearParts(rows) {
       const n = rows.length;
@@ -3770,7 +3809,7 @@ at init and on every language switch. -->
       finishClear(S, PLAY_HOOKS);
     }
     function lock3() {
-      lock2(S, PLAY_HOOKS);
+      lock(S, PLAY_HOOKS);
     }
     function fxLockSquash() {
       fx.lockFx = null;
@@ -5051,24 +5090,28 @@ at init and on every language switch. -->
       drainEvents();
       requestRender();
     });
+    function touchBarInput(k) {
+      if (rwPlaying()) return;
+      if (S.itemTarget && S.running && !S.paused && !S.gameOver) return;
+      if (k === "hold" && (!S.running || S.paused || S.gameOver || S.anim)) {
+        ringHoldDeny();
+        return;
+      }
+      if (!S.running || S.paused || S.gameOver || S.anim) return;
+      if (k === "ArrowLeft") move2(-1);
+      else if (k === "ArrowRight") move2(1);
+      else if (k === "softdrop") softDrop2();
+      else if (k === "rotate") tryRotate2(1);
+      else if (k === "drop") hardDrop2();
+      else if (k === "hold") doHold();
+      drainEvents();
+      requestRender();
+    }
     document.querySelectorAll(".touch > button").forEach((btn) => {
       const k = btn.dataset.k;
       btn.addEventListener("pointerdown", (e) => {
         e.preventDefault();
-        if (rwPlaying()) return;
-        if (k === "hold" && (!S.running || S.paused || S.gameOver || S.anim)) {
-          ringHoldDeny();
-          return;
-        }
-        if (!S.running || S.paused || S.gameOver || S.anim) return;
-        if (k === "ArrowLeft") move2(-1);
-        else if (k === "ArrowRight") move2(1);
-        else if (k === "softdrop") softDrop2();
-        else if (k === "rotate") tryRotate2(1);
-        else if (k === "drop") hardDrop2();
-        else if (k === "hold") doHold();
-        drainEvents();
-        requestRender();
+        touchBarInput(k);
       });
     });
     const gs = { id: null, lastX: 0, lastY: 0, anchorX: 0, anchorY: 0, t0: 0, travel: 0 };
@@ -5147,9 +5190,9 @@ at init and on every language switch. -->
         move2(stepsX);
       }
       const stepsY = Math.trunc((t2.clientY - gs.anchorY) / cell2);
-      if (stepsY > 0) {
+      if (stepsY !== 0) {
         gs.anchorY += stepsY * cell2;
-        for (let i = 0; i < stepsY; i++) softDrop2();
+        if (stepsY > 0) for (let i = 0; i < stepsY; i++) softDrop2();
       }
       drainEvents();
       requestRender();
@@ -5321,6 +5364,7 @@ at init and on every language switch. -->
         if (ringDepth(S) < 2) return { ok: false, reason: "no-history" };
         if (!buyRewindCharge(S, { walletSpend })) return { ok: false, reason: "buy-denied" };
       }
+      const ringBefore = ringDepth(S);
       const ok = rewind(S, { setDirty: (v) => {
         bestDirty = v;
       } }, n);
@@ -5329,7 +5373,7 @@ at init and on every language switch. -->
         updateHud();
         walletFlushSave();
         fxRewind();
-        tapeStart(n);
+        tapeStart(n, ringBefore);
         tapeScoreTick();
       }
       return { ok };
@@ -5534,15 +5578,19 @@ at init and on every language switch. -->
     if (loCutterBuyEl) loCutterBuyEl.addEventListener("click", () => {
       if (!buy("cutter", 1)) flashDeny(loCutterBuyEl);
     });
+    function rewindChannelDenied() {
+      if (S.itemTarget) return true;
+      if (!S.running || S.paused || S.gameOver || S.anim) return true;
+      return false;
+    }
     const loRewindBuyEl = document.getElementById("loRewindBuy");
     if (loRewindBuyEl) loRewindBuyEl.addEventListener("click", () => {
       if (S.running && !S.gameOver) {
-        if (S.paused || S.anim) {
+        if (rewindChannelDenied()) {
           flashDeny(loRewindBuyEl);
           return;
         }
-        const r = rewindTap();
-        if (!r.ok) flashDeny(loRewindBuyEl);
+        rewindFlowTap();
         return;
       }
       if (!buyPreStock()) flashDeny(loRewindBuyEl);
@@ -5571,13 +5619,13 @@ at init and on every language switch. -->
       if (!railRewindEl) return;
       flashDeny(railRewindEl);
       rewindDenyT0 = performance.now();
-      rewindDenyText = reason === "no-history" ? t("rewind.deny.history") : reason === "cap" ? t("rewind.deny.cap") : t("rewind.deny.funds");
+      rewindDenyText = reason === "no-history" ? t("rewind.deny.history") : reason === "cap" ? t("rewind.deny.cap") : reason === "busy" ? t("rewind.deny.busy") : t("rewind.deny.funds");
       if (railRewindPriceEl) railRewindPriceEl.textContent = rewindDenyText;
     }
     function rewindFlowTap() {
       if (S.replaying) return;
       if (rwPlaying()) {
-        if (railRewindEl) flashDeny(railRewindEl);
+        showRewindDeny("busy");
         return;
       }
       const r = rewindTap();
@@ -5597,8 +5645,9 @@ at init and on every language switch. -->
       showRewindDeny(r.reason);
     }
     if (railRewindEl) railRewindEl.addEventListener("click", () => {
-      if (!S.running || S.paused || S.gameOver || S.anim) {
-        flashDeny(railRewindEl);
+      if (rewindChannelDenied()) {
+        if (S.running && !S.gameOver && !S.paused) showRewindDeny("busy");
+        else flashDeny(railRewindEl);
         return;
       }
       rewindFlowTap();
