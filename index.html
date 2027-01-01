@@ -339,6 +339,34 @@
     border: 1px solid var(--line); pointer-events: none; opacity: .9; white-space: nowrap;
     max-width: 100%; overflow: hidden; text-overflow: ellipsis;
   }
+  /* extend: GIFTS: (GVIS, owner GO 2027-01-01, idea 3) the gift tray row -
+  a normal-flow sibling between <main> and the control bar: it can NEVER
+  cover the game field (owner invariant «игровое окно не должно закрываться»;
+  controls stay the bottom bar, info stays the header). Hidden while idle
+  (.hidden - no dead space): main is flex:1/min-height:0, so the row's
+  height is absorbed there and fit() re-scales the board - the zero-scroll
+  invariant holds. Chips are compact pictogram buttons (one 26px row, the
+  per-type family hues); the slow-mo cue is a STATIC hourglass (never a
+  loop/ambient - spec s6). Transform-only press feedback (the rail family):
+  the row never resizes or reflows on a press. */
+  .gift-tray {
+    flex: none; display: flex; align-items: center; justify-content: center;
+    gap: 6px; max-width: 560px; width: 100%; margin: 0 auto;
+  }
+  .gift-chip {
+    flex: none; width: 30px; height: 26px; padding: 0; border-radius: 8px;
+    background: var(--panel); color: var(--text); border: 1px solid var(--line);
+    font-size: 13px; line-height: 1; cursor: pointer; touch-action: manipulation;
+    transition: transform .08s ease-out;
+  }
+  .gift-chip:active { transform: scale(0.9); }
+  .gift-chip.deny { border-color: #ff5470; box-shadow: 0 0 0 2px rgba(255, 84, 112, .55); }
+  /* the four v1 families (spec s1): slowmo = rewind indigo (time), next = UI
+  accent teal, x2 = gold (NEVER the O-piece yellow #facc15), bomb = rail ember */
+  .gift-c-slow { border-color: #7a6ce0; color: #e6e2ff; }
+  .gift-c-next { border-color: #5eead4; color: #d8fff6; }
+  .gift-c-x2 { border-color: #fbbf24; color: #fff7d6; }
+  .gift-c-bomb { border-color: #e0763a; color: #ffe4d1; }
   /* TT3 §7 (time travel): the rewind clock overlay. TRANSIENT FX picture -
   absolute inside .boardwrap, pointer-events OFF (it can never intercept a tap
   or shift layout: zero-scroll invariant). The spin is keyed by .rw-anim,
@@ -491,6 +519,24 @@
   </div>
   </div>
 </main>
+<!-- extend: GIFTS: (GVIS, owner GO 2027-01-01, idea 3) the gift tray row - a
+normal-flow sibling between the play area and the control bar (owner layout
+invariant: controls bottom / info top; the tray NEVER covers the game field -
+it is not a descendant of .boardwrap and never absolutely positioned over it).
+Hidden while idle (shell.js toggles .hidden): chips = compact typed pictogram
+buttons (six slots = the giftTrayCap bound; the knob default 3 renders three),
+the slow-mo cue = a STATIC hourglass shown while the slow-mo window is active
+(never a loop/ambient - spec s6). Tap a chip = the gift activation (player
+input, logged "G:<type>"; the sim never automates movement). -->
+<div id="giftTray" class="gift-tray hidden">
+  <span id="giftSlowCue" class="gift-chip gift-c-slow hidden" aria-hidden="true">&#8987;</span>
+  <button id="giftChip0" class="gift-chip hidden" type="button"></button>
+  <button id="giftChip1" class="gift-chip hidden" type="button"></button>
+  <button id="giftChip2" class="gift-chip hidden" type="button"></button>
+  <button id="giftChip3" class="gift-chip hidden" type="button"></button>
+  <button id="giftChip4" class="gift-chip hidden" type="button"></button>
+  <button id="giftChip5" class="gift-chip hidden" type="button"></button>
+</div>
 <!-- BOTTOM BAR = CONTROLS ONLY (owner layout wave 2026-12-06): the five control
 buttons plus #tbHold, which exists ONLY while the hold mode is ON (default OFF
 -> .hidden; max six buttons, they still fit a 360px phone). HOLD is a pictogram
@@ -596,6 +642,15 @@ at init and on every language switch. -->
     chain descends from the bomb side). -->
     <h3 id="helpStickT">Special stick</h3>
     <p id="helpStick">An I-piece that locks in a snug slot - no empty cell directly above or below it - can spawn a special stick: an I-piece carrying a soft pulsing emerald glow. When a special stick locks, it generates a bonus piece: either another special stick, or an I-piece with a guaranteed amber mark - a bomb piece that explodes with the same 2×2 blast as the bomb pieces. The chain is self-limiting: after a few sticks in a row, it always ends with a bomb piece. Hold retires the special status: the piece that comes in through the hold is never special. Always on - there is no toggle.</p>
+    <!-- extend: GIFTS: (GHLP, owner GO 2027-01-01, idea 3) the gift explainer
+    - what gifts are, how they drop on line clears (more often with level),
+    the tray, tap-to-activate, the four types, and the HARD invariant: gifts
+    never automate movement. Built-in ruling: NO toggle exists anywhere, so
+    the copy says "always on" instead of pointing at a control. Same
+    t()-backed pattern as every other section. Section BETWEEN Special stick
+    and Godzilla (order: Items < BombPiece < Stick < Gifts < Godzilla). -->
+    <h3 id="helpGiftsT">Gifts</h3>
+    <p id="helpGifts">Clearing a line can drop a gift: a small present that lands in the gift tray. The higher the level, the more often gifts fall. There are four kinds: slow-mo (gravity slows for a short window), NEXT+ preview (the piece after the next one shows for a while), earn x2 (the next completed clear pays double wallet earn) and bomb charge (the next piece is guaranteed to appear with an amber bomb mark). Tap a chip in the tray to activate its effect; only one effect of each type can be active at a time. Gifts never automate movement: every effect is about time, economy, preview or marking - never about moving pieces for you. Always on - there is no toggle.</p>
     <!-- extend: GODZILLA: (GHLP, owner GO 2027-01-01, idea 7) the marking
     explainer - what the L/J mark means and what the arrival does on a marked
     line close. Built-in mechanic: NO toggle exists anywhere (owner ruling
@@ -759,7 +814,39 @@ at init and on every language switch. -->
     // stick-side generations in one chain; once reached, the NEXT generation
     // is FORCED to the bomb side (self-limiting chain, spec §1). Default 3,
     // bound [1,10]. Per-run reset: resetKnobs() (F19).
-    stickChainCap: 3
+    stickChainCap: 3,
+    // extend: GIFTS: (GDROP, owner GO 2027-01-01, idea 3, next in the re-ranked
+    // queue): the level-scaled GIFTS mechanic (spec reports/qwen-runs/
+    // GIFTS-SPEC.md). giftChanceBase/giftChancePerLevel/giftChanceCap scale the
+    // drop probability with the level: p(level) = min(giftChanceCap,
+    // giftChanceBase + giftChancePerLevel * (level - 1)), rolled on EVERY
+    // PRIMARY line clear (M1-derived clears never drop - spec s1/s8.5). The
+    // roll is a PURE function of (run seed, primary-clear ordinal) on a
+    // SEPARATE stream family (derive() in src/sim/rng.js + one mulberry32
+    // step - play.js giftDropValue, the godzillaMarkValue pattern; the type is
+    // a SECOND pure step on the same (seed, ordinal) word - the BMARK
+    // epicenter pattern): the gameplay bag stream is never read or advanced by
+    // the drop (the golden fixtures stay byte-identical; the golden-parity
+    // probe dials 0 vs 1.0 and the tray never enters the fingerprint).
+    // Defaults 0.05/0.02/0.25 are STARTING points - balance-tuning lives in
+    // the playtest cycle. Per-run reset: resetKnobs() (F19).
+    giftChanceBase: 0.05,
+    giftChancePerLevel: 0.02,
+    giftChanceCap: 0.25,
+    // extend: GIFTS: the tray capacity - the drops a run can hold; a FULL tray
+    // SKIPS the drop (spec s8.3: one roll per clear, a re-roll is not allowed -
+    // the cap is part of the balance). Default 3, bounds [1,6].
+    giftTrayCap: 3,
+    // extend: GIFTS: the slow-mo gift's duration/strength. SHARED state
+    // S.slowMo {untilTick, factor} (idea 4 reuses the slot): gravity x factor
+    // during the span; NEVER double-slow - a stronger factor replaces, the
+    // span extends to max(until, newUntil), a weaker one is ignored
+    // (spec s2). Default 8000ms / 0.6 (starting points).
+    slowMoMs: 8e3,
+    slowMoFactor: 0.6,
+    // extend: GIFTS: the NEXT+ preview span (presentation-only, shell-side;
+    // the sim carries the armed tick for the replay re-arm). Default 10000ms.
+    previewMs: 1e4
   });
   var KNOB_BOUNDS = Object.freeze({
     wClear: [0, 20],
@@ -804,7 +891,16 @@ at init and on every language switch. -->
     // stick-vs-bomb choice [0,1] and the chain cap [1,10].
     stickTriggerChance: [0, 1],
     stickStickChance: [0, 1],
-    stickChainCap: [1, 10]
+    stickChainCap: [1, 10],
+    // extend: GIFTS: the owner's declared clamps (spec s5): the drop-chance
+    // legs, the tray cap and the slow-mo/preview duration knobs.
+    giftChanceBase: [0, 1],
+    giftChancePerLevel: [0, 0.2],
+    giftChanceCap: [0, 1],
+    giftTrayCap: [1, 6],
+    slowMoMs: [1e3, 3e4],
+    slowMoFactor: [0.3, 1],
+    previewMs: [2e3, 6e4]
   });
   function createKnobs(overrides) {
     const next = Object.assign({}, KNOBS);
@@ -1262,6 +1358,10 @@ at init and on every language switch. -->
     if (nl > S.level) {
       S.level = nl;
       S.dropInterval = dropCadence(nl);
+      if (S.slowMo && S.simTick < S.slowMo.untilTick) {
+        S.slowMo.base = S.dropInterval;
+        S.dropInterval = Math.max(1, Math.round(S.dropInterval / S.slowMo.factor));
+      }
       emit(S, "levelUp", nl);
       return true;
     }
@@ -1411,6 +1511,81 @@ at init and on every language switch. -->
     t = Math.imul(t ^ t >>> 7, t | 61);
     return ((t ^ t >>> 14) >>> 0) / 4294967296;
   }
+  function giftDropValue(seed, ord) {
+    let t = derive(seed | 0, ord | 0) + 1831565813 | 0;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t = Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  }
+  function giftTypeValue(seed, ord) {
+    let t = derive(seed | 0, ord | 0) + 1831565813 | 0;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t = Math.imul(t ^ t >>> 7, t | 61);
+    t = (t ^ t >>> 14) >>> 0;
+    t = t + 1831565813 | 0;
+    let u = t;
+    u = Math.imul(u ^ u >>> 15, u | 1);
+    u = Math.imul(u ^ u >>> 7, u | 61);
+    return (u ^ u >>> 14) >>> 0;
+  }
+  var GIFT_TYPES = Object.freeze(["slowmo", "next", "x2", "bomb"]);
+  function slowMoTicks() {
+    const ms = Number(knob("slowMoMs"));
+    return Math.max(1, Math.round((isFinite(ms) && ms > 0 ? ms : 8e3) / SIM_DT));
+  }
+  function slowMoFactorRead() {
+    const f = Number(knob("slowMoFactor"));
+    return isFinite(f) && f > 0 && f <= 1 ? f : 0.6;
+  }
+  function armSlowMo(S) {
+    const f = slowMoFactorRead();
+    const cur = S.slowMo;
+    const active = cur && S.simTick < cur.untilTick;
+    const newUntil = S.simTick + slowMoTicks();
+    if (active && f > cur.factor) return "ignored";
+    if (active) {
+      cur.untilTick = Math.max(cur.untilTick, newUntil);
+      if (f < cur.factor) {
+        cur.factor = f;
+        S.dropInterval = Math.max(1, Math.round(cur.base / f));
+      }
+      return "ok";
+    }
+    S.slowMo = { untilTick: newUntil, factor: f, base: S.dropInterval };
+    S.dropInterval = Math.max(1, Math.round(S.dropInterval / f));
+    return "ok";
+  }
+  function expireSlowMo(S) {
+    if (S.slowMo && S.simTick >= S.slowMo.untilTick) {
+      S.dropInterval = S.slowMo.base;
+      S.slowMo = null;
+    }
+  }
+  function giftActivateSim(S, type, log) {
+    if (!S.running) return "dead";
+    if (GIFT_TYPES.indexOf(type) < 0) return "badtype";
+    const tray = Array.isArray(S.giftTray) ? S.giftTray : [];
+    const idx = tray.indexOf(type);
+    if (idx < 0) return "empty";
+    if (type === "slowmo") {
+      const r = armSlowMo(S);
+      if (r !== "ok") return r;
+    } else if (type === "next") {
+      const newUntil = S.simTick + Math.max(1, Math.round(
+        (isFinite(Number(knob("previewMs"))) && Number(knob("previewMs")) > 0 ? Number(knob("previewMs")) : 1e4) / SIM_DT
+      ));
+      S.giftPreviewUntilTick = Math.max(S.giftPreviewUntilTick | 0, newUntil);
+    } else if (type === "x2") {
+      if (S.giftEarn2) return "active";
+      S.giftEarn2 = true;
+    } else {
+      if (S.giftBombCharge) return "active";
+      S.giftBombCharge = true;
+    }
+    tray.splice(idx, 1);
+    log("G:" + type);
+    return "ok";
+  }
   function logAct(S, code) {
     if (!S.running) return;
     const delta = S.simTick - S.lastLogTick;
@@ -1424,6 +1599,7 @@ at init and on every language switch. -->
     S.lastLogTick = S.simTick;
   }
   function move(S, dx, h) {
+    expireSlowMo(S);
     if (!canAct(S)) return;
     if (!S.cur || S.anim || S.pendingLock) return;
     if (!collide(S, S.cur, dx)) {
@@ -1434,6 +1610,7 @@ at init and on every language switch. -->
     }
   }
   function tryRotate(S, dir, h) {
+    expireSlowMo(S);
     if (!canAct(S)) return;
     if (S.pendingLock) return;
     S.manualRot = true;
@@ -1579,6 +1756,13 @@ at init and on every language switch. -->
     S.stickPending = null;
     S.stickGenOrd = 0;
     S.stickChainLen = 0;
+    S.giftTray = [];
+    S.giftClearOrd = 0;
+    S.slowMo = null;
+    S.giftPreviewUntilTick = 0;
+    S.giftEarn2 = false;
+    S.giftEarn2Due = false;
+    S.giftBombCharge = false;
     S.rewindCharges = 0;
     S.rewindBuys = 0;
     S.rewindUsed = false;
@@ -1651,6 +1835,7 @@ at init and on every language switch. -->
     h.exitRun("sprintDone");
   }
   function spawn2(S, h) {
+    expireSlowMo(S);
     const bonus = S.stickPending || null;
     S.stickPending = null;
     if (bonus) {
@@ -1681,7 +1866,12 @@ at init and on every language switch. -->
     }
     if (!bonus) {
       S.bombOrd = (S.bombOrd | 0) + 1;
-      if (bombPieceMarkValue(S.seed | 0, S.bombOrd) < knob("bombPieceChance")) {
+      if (S.giftBombCharge) {
+        S.giftBombCharge = false;
+        S.bombMarked = S.cur.id;
+        S.bombMarkedOrd = S.bombOrd;
+        S.cur.bombMarked = true;
+      } else if (bombPieceMarkValue(S.seed | 0, S.bombOrd) < knob("bombPieceChance")) {
         S.bombMarked = S.cur.id;
         S.bombMarkedOrd = S.bombOrd;
         S.cur.bombMarked = true;
@@ -1711,6 +1901,7 @@ at init and on every language switch. -->
     return true;
   }
   function commitLock(S, res, h) {
+    expireSlowMo(S);
     h.drain();
     const gMarked = typeof S.godzillaMarked === "number" && !!S.cur && S.cur.id === S.godzillaMarked;
     const gX = S.cur ? S.cur.x : 0;
@@ -1746,6 +1937,23 @@ at init and on every language switch. -->
       }
     }
     if (res.full.length) {
+      S.giftClearOrd = (S.giftClearOrd | 0) + 1;
+      const giftP = Math.min(
+        knob("giftChanceCap"),
+        knob("giftChanceBase") + knob("giftChancePerLevel") * ((S.level | 0) - 1)
+      );
+      if (giftDropValue(S.seed | 0, S.giftClearOrd) < giftP) {
+        const giftType = GIFT_TYPES[giftTypeValue(S.seed | 0, S.giftClearOrd) % 4];
+        if (!Array.isArray(S.giftTray)) S.giftTray = [];
+        if (S.giftTray.length < knob("giftTrayCap")) {
+          S.giftTray.push(giftType);
+          S.events.push({ type: "giftDropped", data: { gift: giftType, ord: S.giftClearOrd } });
+        }
+      }
+      if (S.giftEarn2) {
+        S.giftEarn2 = false;
+        S.giftEarn2Due = true;
+      }
       if (gMarked) {
         S.godzillaPending = { x: gX };
         S.godzillaMarked = null;
@@ -1765,6 +1973,7 @@ at init and on every language switch. -->
     commitLock(S, lockSim(S), h);
   }
   function lock(S, h) {
+    expireSlowMo(S);
     if (S.autoMode && !S.manualRot) {
       const b = curBest(S, h);
       if (b && applyBest(S, b, h)) {
@@ -1776,6 +1985,7 @@ at init and on every language switch. -->
     commitLock(S, landAndLockSim(S), h);
   }
   function softDrop(S, h) {
+    expireSlowMo(S);
     if (!canAct(S)) return;
     if (!S.cur || S.pendingLock) return;
     logAct(S, "S");
@@ -1790,6 +2000,7 @@ at init and on every language switch. -->
     } else lock(S, h);
   }
   function hardDrop(S, h) {
+    expireSlowMo(S);
     if (!canAct(S)) return;
     if (!S.cur || S.anim) return;
     logAct(S, "H");
@@ -1810,7 +2021,10 @@ at init and on every language switch. -->
     lock(S, h);
   }
   function finishClear(S, h) {
+    expireSlowMo(S);
     h.slamFx();
+    const earn2Due = !!S.giftEarn2Due;
+    S.giftEarn2Due = false;
     const meta = applyClearSim(S);
     h.pcFx(meta);
     if (S.sprintMode && !S.sprintDone && S.lines >= S.sprintGoal) {
@@ -1823,7 +2037,21 @@ at init and on every language switch. -->
     if (levelUpCheckSim(S)) h.drain();
     emitClearEvent(S, meta);
     h.drain();
+    const earnPaidBefore = S.walletPaidThisRun | 0;
+    const earnCarryBefore = S.walletEarnCarry | 0;
     h.onScore();
+    if (earn2Due) {
+      const earnDelta = S.score - earnPaidBefore;
+      if (earnDelta > 0) {
+        const earnM = Number(knob("earnMult"));
+        const earnMP = Math.round((isFinite(earnM) && earnM >= 0 ? earnM : 1) * 1e3);
+        const earnPay = Math.floor((earnDelta * earnMP + earnCarryBefore) / 1e3);
+        if (earnPay > 0) {
+          S.walletPts += earnPay;
+          h.onScore();
+        }
+      }
+    }
     S.anim = null;
     let bombChain = false;
     if (S.bombPending) {
@@ -2432,6 +2660,11 @@ at init and on every language switch. -->
           h.buy(bm[1], Number(bm[2]));
           break;
         }
+        const gm = /^G:(slowmo|next|x2|bomb)$/.exec(code);
+        if (gm) {
+          if (typeof h.giftActivate === "function") h.giftActivate(gm[1]);
+          break;
+        }
         break;
       }
     }
@@ -2855,6 +3088,20 @@ at init and on every language switch. -->
             bpStatic.y = d.y;
             bpStatic.pending = true;
           }
+        } else if (ev.type === "giftDropped") {
+          const d = ev.data;
+          const giftRow = S.anim && S.anim.rows && S.anim.rows.length ? S.anim.rows[0] : ROWS - 1;
+          if (FX && !S.replaying && !tapePlay) {
+            fx.giftDrop.t0 = performance.now();
+            fx.giftDrop.y0 = giftRow;
+            fx.giftDrop.gift = d.gift;
+            fx.dbg.giftDrop++;
+          } else if (!FX) {
+            giftStatic.y = giftRow;
+            giftStatic.gift = d.gift;
+            giftStatic.pending = true;
+          }
+          updateGiftUI();
         }
       }
     }
@@ -2971,6 +3218,26 @@ at init and on every language switch. -->
     const stGenY = new Int32Array(ST_GEN_CAP);
     let stGenN = 0;
     const stStatic = { pending: false };
+    const GIFT_DROP_MS = 620;
+    const GIFT_ICON = 14;
+    const GIFT_PREVIEW_RAMP_MS = 160;
+    const GIFT_C = { slowmo: "#7a6ce0", next: "#5eead4", x2: "#fbbf24", bomb: "#e0763a" };
+    const GIFT_RIBBON = "#e8ebff";
+    const GIFT_GLYPH = { slowmo: "\u23F3", next: "\u23ED", x2: "\xD72", bomb: "\u{1F9E8}" };
+    const GIFT_NAME = { slowmo: "Gift: slow motion", next: "Gift: extra preview", x2: "Gift: double earn", bomb: "Gift: bomb charge" };
+    const giftStatic = { y: 0, gift: "", pending: false };
+    let giftPreviewActive = false;
+    let giftPreviewFxAt = 0;
+    function drawGiftIcon(ctx, cx, cy, color, alpha) {
+      const s = GIFT_ICON;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+      ctx.fillRect(cx - s / 2, cy - s / 2, s, s);
+      ctx.fillStyle = GIFT_RIBBON;
+      ctx.fillRect(cx - 1.5, cy - s / 2, 3, s);
+      ctx.fillRect(cx - s / 2, cy - 1.5, s, 3);
+      ctx.globalAlpha = 1;
+    }
     let FX = 1;
     if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) FX = 0;
     const fx = {
@@ -3068,7 +3335,19 @@ at init and on every language switch. -->
         // stickGen at the lock-drain GENERATION arm site (the whole
         // flash+debris moment fires there - one counter for the small punch).
         stickGlow: 0,
-        stickGen: 0
+        stickGen: 0,
+        // extend: GIFTS: (GVIS) the gift firing counters - they move ONLY under
+        // FX>0 (the FX=0 static legs write NO counters at all, the items-retro
+        // P11 all-keys-silent contract), each AT ITS OWN APPLICATION SITE
+        // (the IDEA6/GVIS pattern): giftDrop at the drainEvents giftDropped ARM
+        // site (the whole fall window arms there - the bombPieceBlast
+        // precedent), giftPreviewDrawn at the drawNext NEXT+ highlight DRAW
+        // site, giftEarn2Fx at the finishClear earn x2 ARM site (the doubled-
+        // clear flash). The FX=0 path writes NO counters at all, so the
+        // "every counter zero" family covers them too.
+        giftDrop: 0,
+        giftPreviewDrawn: 0,
+        giftEarn2Fx: 0
       },
       slamFxAt: 0,
       // tetris slam: board punch t0
@@ -3149,7 +3428,12 @@ at init and on every language switch. -->
       // fx.bombPieceFx). The locked I's cells ride the stGenX/stGenY tables
       // (captured at the lock drain site - no per-frame allocations); t0 === 0
       // means idle.
-      stickGenFx: { t0: 0 }
+      stickGenFx: { t0: 0 },
+      // extend: GIFTS: (GVIS) the drop fall window - ONE preallocated slot, own
+      // window (never contends with the families above). y0 = the cleared row
+      // the icon falls FROM (grid rows); the gift type rides the slot (the icon
+      // hue - no per-frame color lookups). t0 === 0 means idle.
+      giftDrop: { t0: 0, y0: 0, gift: "" }
     };
     const SETTLE_MS = 300;
     const SETTLE_CAP = ROWS * COLS;
@@ -3492,6 +3776,10 @@ at init and on every language switch. -->
       fx.stickGenFx.t0 = 0;
       stStatic.pending = false;
       stGenN = 0;
+      fx.giftDrop.t0 = 0;
+      giftStatic.pending = false;
+      giftPreviewActive = false;
+      giftPreviewFxAt = 0;
       settleN = 0;
       settleT0 = 0;
       settleDelta.fill(0);
@@ -3641,6 +3929,20 @@ at init and on every language switch. -->
       // singular-natural ("gives the same 2x2 blast as the bomb piece").
       "help.stickT": { ru: "\u041E\u0441\u043E\u0431\u0430\u044F \u043F\u0430\u043B\u043A\u0430", en: "Special stick", uk: "\u041E\u0441\u043E\u0431\u0430 \u043F\u0430\u043B\u0438\u0446\u044F", de: "Sonderstab", fr: "B\xE2ton sp\xE9cial", es: "Palo especial", pt: "Bast\xE3o especial", tr: "\xD6zel \xE7ubuk", zh: "\u7279\u6B8A\u957F\u6761", ja: "\u7279\u5225\u30B9\u30C6\u30A3\u30C3\u30AF", it: "Bastoncino speciale" },
       "help.stick": { ru: "I-\u0444\u0438\u0433\u0443\u0440\u0430, \u0437\u0430\u0444\u0438\u043A\u0441\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u0430\u044F \u0432\u043F\u043B\u043E\u0442\u043D\u0443\u044E - \u0431\u0435\u0437 \u043F\u0443\u0441\u0442\u044B\u0445 \u043A\u043B\u0435\u0442\u043E\u043A \u043F\u0440\u044F\u043C\u043E \u043D\u0430\u0434 \u043D\u0435\u0439 \u0438 \u043F\u0440\u044F\u043C\u043E \u043F\u043E\u0434 \u043D\u0435\u0439 - \u043C\u043E\u0436\u0435\u0442 \u043F\u043E\u0440\u043E\u0434\u0438\u0442\u044C \u043E\u0441\u043E\u0431\u0443\u044E \u043F\u0430\u043B\u043A\u0443: I-\u0444\u0438\u0433\u0443\u0440\u0443 \u0441 \u043C\u044F\u0433\u043A\u0438\u043C \u043F\u0443\u043B\u044C\u0441\u0438\u0440\u0443\u044E\u0449\u0438\u043C \u0438\u0437\u0443\u043C\u0440\u0443\u0434\u043D\u044B\u043C \u0441\u0432\u0435\u0447\u0435\u043D\u0438\u0435\u043C. \u041A\u043E\u0433\u0434\u0430 \u043E\u0441\u043E\u0431\u0430\u044F \u043F\u0430\u043B\u043A\u0430 \u0444\u0438\u043A\u0441\u0438\u0440\u0443\u0435\u0442\u0441\u044F, \u043E\u043D\u0430 \u043F\u043E\u0440\u043E\u0436\u0434\u0430\u0435\u0442 \u0431\u043E\u043D\u0443\u0441\u043D\u0443\u044E \u0444\u0438\u0433\u0443\u0440\u0443: \u0435\u0449\u0451 \u043E\u0434\u043D\u0443 \u043E\u0441\u043E\u0431\u0443\u044E \u043F\u0430\u043B\u043A\u0443 \u0438\u043B\u0438 I-\u0444\u0438\u0433\u0443\u0440\u0443 \u0441 \u0433\u0430\u0440\u0430\u043D\u0442\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u043E\u0439 \u044F\u043D\u0442\u0430\u0440\u043D\u043E\u0439 \u043C\u0435\u0442\u043A\u043E\u0439 - \u0431\u043E\u043C\u0431\u043E\u0444\u0438\u0433\u0443\u0440\u0430, \u043A\u043E\u0442\u043E\u0440\u0430\u044F \u0434\u0430\u0451\u0442 \u0442\u0430\u043A\u043E\u0439 \u0436\u0435 \u0432\u0437\u0440\u044B\u0432 2\xD72, \u0447\u0442\u043E \u0438 \u0431\u043E\u043C\u0431\u043E\u0444\u0438\u0433\u0443\u0440\u0430. \u0426\u0435\u043F\u044C \u0432\u0441\u0435\u0433\u0434\u0430 \u0437\u0430\u0432\u0435\u0440\u0448\u0430\u0435\u0442\u0441\u044F \u0431\u043E\u043C\u0431\u043E\u0444\u0438\u0433\u0443\u0440\u043E\u0439: \u043F\u043E\u0441\u043B\u0435 \u043D\u0435\u0441\u043A\u043E\u043B\u044C\u043A\u0438\u0445 \u043F\u0430\u043B\u043E\u043A \u043F\u043E\u0434\u0440\u044F\u0434 \u043E\u043D\u0430 \u0441\u0430\u043C\u043E\u043E\u0433\u0440\u0430\u043D\u0438\u0447\u0438\u0432\u0430\u0435\u0442\u0441\u044F. Hold \u0441\u043D\u0438\u043C\u0430\u0435\u0442 \u043E\u0441\u043E\u0431\u044B\u0439 \u0441\u0442\u0430\u0442\u0443\u0441: \u0444\u0438\u0433\u0443\u0440\u0430, \u043F\u0440\u0438\u0445\u043E\u0434\u044F\u0449\u0430\u044F \u0447\u0435\u0440\u0435\u0437 hold, \u043D\u0438\u043A\u043E\u0433\u0434\u0430 \u043D\u0435 \u0431\u044B\u0432\u0430\u0435\u0442 \u043E\u0441\u043E\u0431\u043E\u0439. \u0412\u0441\u0435\u0433\u0434\u0430 \u0432\u043A\u043B\u044E\u0447\u0435\u043D\u043E - \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0430\u0442\u0435\u043B\u044F \u043D\u0435\u0442.", en: "An I-piece that locks in a snug slot - no empty cell directly above or below it - can spawn a special stick: an I-piece carrying a soft pulsing emerald glow. When a special stick locks, it generates a bonus piece: either another special stick, or an I-piece with a guaranteed amber mark - a bomb piece that explodes with the same 2\xD72 blast as the bomb pieces. The chain is self-limiting: after a few sticks in a row, it always ends with a bomb piece. Hold retires the special status: the piece that comes in through the hold is never special. Always on - there is no toggle.", uk: "I-\u0444\u0456\u0433\u0443\u0440\u0430, \u0437\u0430\u0444\u0456\u043A\u0441\u043E\u0432\u0430\u043D\u0430 \u0449\u0456\u043B\u044C\u043D\u043E - \u0431\u0435\u0437 \u043F\u043E\u0440\u043E\u0436\u043D\u0456\u0445 \u043A\u043B\u0456\u0442\u0438\u043D \u043F\u0440\u044F\u043C\u043E \u043D\u0430\u0434 \u043D\u0435\u044E \u0456 \u043F\u0440\u044F\u043C\u043E \u043F\u0456\u0434 \u043D\u0435\u044E - \u043C\u043E\u0436\u0435 \u043F\u043E\u0440\u043E\u0434\u0438\u0442\u0438 \u043E\u0441\u043E\u0431\u0443 \u043F\u0430\u043B\u0438\u0446\u044E: I-\u0444\u0456\u0433\u0443\u0440\u0443 \u0437 \u043C'\u044F\u043A\u0438\u043C \u043F\u0443\u043B\u044C\u0441\u0443\u044E\u0447\u0438\u043C \u0441\u043C\u0430\u0440\u0430\u0433\u0434\u043E\u0432\u0438\u043C \u0441\u0432\u0456\u0442\u0456\u043D\u043D\u044F\u043C. \u041A\u043E\u043B\u0438 \u043E\u0441\u043E\u0431\u0430 \u043F\u0430\u043B\u0438\u0446\u044F \u0444\u0456\u043A\u0441\u0443\u0454\u0442\u044C\u0441\u044F, \u0432\u043E\u043D\u0430 \u043F\u043E\u0440\u043E\u0434\u0436\u0443\u0454 \u0431\u043E\u043D\u0443\u0441\u043D\u0443 \u0444\u0456\u0433\u0443\u0440\u0443: \u0449\u0435 \u043E\u0434\u043D\u0443 \u043E\u0441\u043E\u0431\u0443 \u043F\u0430\u043B\u0438\u0446\u044E \u0430\u0431\u043E I-\u0444\u0456\u0433\u0443\u0440\u0443 \u0437 \u0433\u0430\u0440\u0430\u043D\u0442\u043E\u0432\u0430\u043D\u043E\u044E \u0431\u0443\u0440\u0448\u0442\u0438\u043D\u043E\u0432\u043E\u044E \u043F\u043E\u0437\u043D\u0430\u0447\u043A\u043E\u044E - \u0431\u043E\u043C\u0431\u043E\u0444\u0456\u0433\u0443\u0440\u0430, \u044F\u043A\u0430 \u0434\u0430\u0454 \u0442\u0430\u043A\u0438\u0439 \u0441\u0430\u043C\u0438\u0439 \u0432\u0438\u0431\u0443\u0445 2\xD72, \u0449\u043E \u0439 \u0431\u043E\u043C\u0431\u043E\u0444\u0456\u0433\u0443\u0440\u0430. \u041B\u0430\u043D\u0446\u044E\u0433 \u0437\u0430\u0432\u0436\u0434\u0438 \u0437\u0430\u0432\u0435\u0440\u0448\u0443\u0454\u0442\u044C\u0441\u044F \u0431\u043E\u043C\u0431\u043E\u0444\u0456\u0433\u0443\u0440\u043E\u044E: \u043F\u0456\u0441\u043B\u044F \u043A\u0456\u043B\u044C\u043A\u043E\u0445 \u043F\u0430\u043B\u0438\u0446\u044C \u043F\u043E\u0441\u043F\u0456\u043B\u044C \u0432\u0456\u043D \u0441\u0430\u043C\u043E\u043E\u0431\u043C\u0435\u0436\u0443\u0454\u0442\u044C\u0441\u044F. Hold \u0437\u043D\u0456\u043C\u0430\u0454 \u043E\u0441\u043E\u0431\u043B\u0438\u0432\u0438\u0439 \u0441\u0442\u0430\u0442\u0443\u0441: \u0444\u0456\u0433\u0443\u0440\u0430, \u0449\u043E \u043F\u0440\u0438\u0445\u043E\u0434\u0438\u0442\u044C \u0447\u0435\u0440\u0435\u0437 hold, \u043D\u0456\u043A\u043E\u043B\u0438 \u043D\u0435 \u0431\u0443\u0432\u0430\u0454 \u043E\u0441\u043E\u0431\u043B\u0438\u0432. \u0417\u0430\u0432\u0436\u0434\u0438 \u0443\u0432\u0456\u043C\u043A\u043D\u0435\u043D\u043E - \u043F\u0435\u0440\u0435\u043C\u0438\u043A\u0430\u0447\u0430 \u043D\u0435\u043C\u0430\u0454.", de: "Eine I-Figur, die bombenfest sitzt - ohne leere Zelle direkt dar\xFCber oder darunter - kann einen Sonderstab hervorbringen: eine I-Figur mit sanft pulsierendem smaragdgr\xFCnem Schein. Fixiert sich ein Sonderstab, bringt er eine Bonusfigur hervor: entweder einen weiteren Sonderstab oder eine I-Figur mit garantiert bernsteinfarbener Markierung - diese explodiert wie eine Bombenfigur (derselbe 2\xD72-Schlag). Die Kette endet immer mit einer Bombenfigur: Nach einigen St\xE4ben hintereinander begrenzt sie sich selbst. Hold entwertet den Sonderstatus - die Figur, die durch Hold kommt, ist nie besonders. Immer an - es gibt keinen Schalter.", fr: "Une pi\xE8ce I bloqu\xE9e en position serr\xE9e - aucune case vide juste au-dessus ou juste en dessous - peut engendrer un b\xE2ton sp\xE9cial : une pi\xE8ce I portant un halo \xE9meraude pulsant doux. Quand un b\xE2ton sp\xE9cial se verrouille, il engendre une pi\xE8ce bonus : soit un autre b\xE2ton sp\xE9cial, soit une pi\xE8ce I avec une marque ambr\xE9e garantie - celle-ci explose comme une pi\xE8ce bombe (m\xEAme explosion 2\xD72). La cha\xEEne se termine toujours par une pi\xE8ce bombe : apr\xE8s quelques b\xE2tons d'affil\xE9e, elle s'auto-limite. Hold retire le statut sp\xE9cial : la pi\xE8ce qui entre par le hold n'est jamais sp\xE9ciale. Toujours actif - il n'y a pas d'interrupteur.", es: "Una pieza I que se fija en un hueco justo - sin ninguna celda vac\xEDa directamente encima o debajo - puede engendrar un palo especial: una pieza I con un brillo esmeralda pulsante suave. Cuando un palo especial se fija, engendra una pieza extra: otro palo especial o una pieza I con una marca \xE1mbar garantizada - esta explota como una pieza bomba (la misma explosi\xF3n 2\xD72). La cadena siempre termina con una pieza bomba: tras unos palos seguidos, se auto-limita. Hold retira el estado especial: la pieza que entra por el hold nunca es especial. Siempre activado - no hay interruptor.", pt: "Uma pe\xE7a I que trava em um encaixe justo - sem nenhuma c\xE9lula vazia diretamente acima ou abaixo - pode gerar um bast\xE3o especial: uma pe\xE7a I com um brilho esmeralda pulsante suave. Quando um bast\xE3o especial trava, ele gera uma pe\xE7a b\xF4nus: outro bast\xE3o especial ou uma pe\xE7a I com uma marca \xE2mbar garantida - esta explode como uma pe\xE7a-bomba (a mesma explos\xE3o 2\xD72). A cadeia sempre termina com uma pe\xE7a-bomba: depois de alguns bast\xF5es seguidos, ela se autolimita. Hold aposenta o status especial: a pe\xE7a que entra pelo hold nunca \xE9 especial. Sempre ligado - n\xE3o h\xE1 alternador.", tr: "S\u0131k\u0131 bir yuvaya kilitleen bir I par\xE7as\u0131 - hemen \xFCst\xFCnde veya alt\u0131nda bo\u015F h\xFCcre yok - \xF6zel bir \xE7ubuk do\u011Furabilir: yumu\u015Fak, nab\u0131z gibi atan z\xFCmr\xFCt bir parlama ta\u015F\u0131yan bir I par\xE7as\u0131. \xD6zel \xE7ubuk kilitlendi\u011Finde bir bonus par\xE7a do\u011Furur: ya ba\u015Fka bir \xF6zel \xE7ubuk ya da garantili kehribar i\u015Faretli bir I par\xE7as\u0131 - bu, bomba par\xE7alar gibi patlar (ayn\u0131 2\xD72 patlama). Zincir her zaman bir bomba par\xE7as\u0131yla sona erer: birka\xE7 \xE7ubuk \xFCst \xFCste gelince kendini s\u0131n\u0131rlar. Hold \xF6zel stat\xFCy\xFC devreden \xE7\u0131kar\u0131r: hold \xFCzerinden gelen par\xE7a hi\xE7 \xF6zel gelmez. Her zaman a\xE7\u0131k - d\xFC\u011Fme yok.", zh: "I \u5BC6\u5C01\u9501\u5B9A - \u6B63\u4E0A\u65B9\u548C\u6B63\u4E0B\u65B9\u6CA1\u6709\u7A7A\u683C - \u53EF\u80FD\u4EA7\u751F\u7279\u6B8A\u957F\u6761\uFF1A\u5E26\u67D4\u8F6F\u8109\u52A8\u7684\u7FE0\u7FE0\u53D1\u5149\u7684 I \u65B9\u5757\u3002\u7279\u6B8A\u957F\u6761\u9501\u5B9A\u65F6\uFF0C\u5B83\u4F1A\u4EA7\u751F\u4E00\u4E2A\u5956\u52B1\u65B9\u5757\uFF1A\u53E6\u4E00\u4E2A\u7279\u6B8A\u957F\u6761\uFF0C\u6216\u8005\u5E26\u4FDD\u8BC1\u7684\u7425\u73C0\u8272\u6807\u8BB0\u7684 I \u65B9\u5757 - \u70B8\u5F39\u65B9\u5757\uFF082 \xD7 2 \u7206\u70B8\u4E0E\u70B8\u5F39\u65B9\u5757\u76F8\u540C\uFF09\u3002\u94FE\u6761\u59CB\u7EC8\u4EE5\u70B8\u5F39\u65B9\u5757\u7ED3\u675F\uFF1A\u8FDE\u7EED\u51E0\u4E2A\u957F\u6761\u4E4B\u540E\uFF0C\u5B83\u4F1A\u81EA\u6211\u9650\u5236\u3002Hold\u4F7F\u7279\u6B8A\u72B6\u6001\u6D88\u5931\uFF1A\u901A\u8FC7 Hold \u8FDB\u6765\u7684\u65B9\u5757\u4ECE\u6765\u4E0D\u662F\u7279\u6B8A\u7684\u3002\u59CB\u7EC8\u5F00\u542F\u2014\u2014\u6CA1\u6709\u5F00\u5173\u3002", ja: "\u5BC6\u7740\u3057\u305F I \u30D4\u30FC\u30B9 - \u771F\u4E0A\u307E\u305F\u306F\u771F\u4E0B\u306B\u7A7A\u306E\u30DE\u30B9\u304C\u7121\u3044 - \u7279\u5225\u30B9\u30C6\u30A3\u30C3\u30AF\u306B\u306A\u308B\u3053\u3068\u304C\u3042\u308A\u307E\u3059\uFF1A\u67D4\u3089\u304B\u304F\u8109\u52A8\u3059\u308B\u30A8\u30E1\u30E9\u30EB\u30C9\u306E\u767A\u5149\u3092\u6301\u3064 I \u30D4\u30FC\u30B9\u3002\u7279\u5225\u30B9\u30C6\u30A3\u30C3\u30AF\u304C\u30D5\u30A3\u30C3\u30AF\u30B9\u3059\u308B\u3068\u3001\u30DC\u30FC\u30CA\u30B9\u30D4\u30FC\u30B9\u3092\u751F\u6210\u3059\u308B\uFF1A\u5225\u306E\u7279\u5225\u30B9\u30C6\u30A3\u30C3\u30AF\u304B\u3001\u4FDD\u8A3C\u306E\u30A2\u30F3\u30D0\u30FC\u30DE\u30FC\u30AF\u4ED8\u304D\u306E I \u30D4\u30FC\u30B9 - \u30DC\u30E0\u30D4\u30FC\u30B9\u540C\u3058 2 \xD7 2 \u7206\u767A\u3067\u7206\u767A\u3059\u308B\u3002\u30C1\u30A7\u30FC\u30F3\u306B\u306F\u4E0A\u9650\u304C\u3042\u308B\uFF1A\u6570\u672C\u9023\u7D9A\u3057\u3066\u304B\u3089\u3001\u30DC\u30E0\u30D4\u30FC\u30B9\u304C\u5E38\u306B\u305D\u308C\u3092\u7D42\u308F\u308B\u3002Hold\u3067\u7279\u5225\u30B9\u30C6\u30FC\u30BF\u30B9\u306F\u6D88\u3048\u308B\uFF1AHold\u3092\u901A\u308B\u30D4\u30FC\u30B9\u306B\u306F\u7279\u5225\u306E\u6027\u8CEA\u304C\u3064\u304D\u307E\u305B\u3093\u3002\u5E38\u306B\u30AA\u30F3 - \u5207\u308A\u66FF\u3048\u306F\u3042\u308A\u307E\u305B\u3093\u3002", it: "Un pezzo I che si blocca in uno spazio stretto - nessuna cella vuota direttamente sopra o sotto - pu\xF2 generare un bastoncino speciale: un pezzo I con un alone smeraldo pulsante delicato. Quando un bastoncino speciale si blocca, genera un pezzo bonus: un altro bastoncino speciale o un pezzo I con una marca ambrata garantita - questa esplode come un pezzo bomba (stessa esplosione 2\xD72). La catena si auto-limita: dopo alcuni bastoncini di fila, termina sempre con un pezzo bomba. Hold ritira lo status speciale: il pezzo che entra dall'hold non \xE8 mai speciale. Sempre attivo - non c'\xE8 nessun interruttore." },
+      // extend: GIFTS: (GHLP, owner GO 2027-01-01, idea 3) the help explainer
+      // of the built-in gift mechanic: what gifts are, how they drop on line
+      // clears (more often with level), the tray, tap-to-activate, the four
+      // types (slow-mo / NEXT+ preview / earn x2 / bomb charge) and the HARD
+      // invariant: gifts NEVER automate movement. NO toggle exists anywhere
+      // (built-in ruling), so the copy says "always on" and the panel carries
+      // NO control for it. zh/ja ride \u escapes ONLY (the edit pipeline
+      // mangles CJK - TT2/TT13 precedent); the in-world terms "NEXT+" ride
+      // Latin in every locale (the Hold/AUTO/SLIDE precedent); ru/en/uk
+      // human-quality, de/fr/es/pt/tr/it consistent best-effort.
+      // Section BETWEEN Special stick and Godzilla (order: Items < BombPiece <
+      // Stick < Gifts < Godzilla).
+      "help.giftsT": { ru: "\u041F\u043E\u0434\u0430\u0440\u043A\u0438", en: "Gifts", uk: "\u041F\u043E\u0434\u0430\u0440\u0443\u043D\u043A\u0438", de: "Geschenke", fr: "Cadeaux", es: "Regalos", pt: "Presentes", tr: "Hediyeler", zh: "\u793C\u7269", ja: "\u30D7\u30EC\u30BC\u30F3\u30C8", it: "Regali" },
+      "help.gifts": { ru: "\u041E\u0447\u0438\u0441\u0442\u043A\u0430 \u043B\u0438\u043D\u0438\u0438 \u043C\u043E\u0436\u0435\u0442 \u0443\u0440\u043E\u043D\u0438\u0442\u044C \u043F\u043E\u0434\u0430\u0440\u043E\u043A - \u043F\u0440\u0435\u0437\u0435\u043D\u0442, \u043A\u043E\u0442\u043E\u0440\u044B\u0439 \u043F\u043E\u043F\u0430\u0434\u0430\u0435\u0442 \u0432 \u043B\u043E\u0442\u043E\u043A \u043F\u043E\u0434\u0430\u0440\u043A\u043E\u0432. \u0427\u0435\u043C \u0432\u044B\u0448\u0435 \u0443\u0440\u043E\u0432\u0435\u043D\u044C, \u0442\u0435\u043C \u0447\u0430\u0449\u0435 \u043F\u0430\u0434\u0430\u044E\u0442 \u043F\u043E\u0434\u0430\u0440\u043A\u0438. \u0427\u0435\u0442\u044B\u0440\u0435 \u0432\u0438\u0434\u0430: \u0437\u0430\u043C\u0435\u0434\u043B\u0435\u043D\u0438\u0435 (\u0433\u0440\u0430\u0432\u0438\u0442\u0430\u0446\u0438\u044F \u0437\u0430\u043C\u0435\u0434\u043B\u044F\u0435\u0442\u0441\u044F \u043D\u0430 \u043A\u043E\u0440\u043E\u0442\u043A\u043E\u0435 \u043E\u043A\u043D\u043E), \u043F\u0440\u0435\u0434\u043F\u0440\u043E\u0441\u043C\u043E\u0442\u0440 NEXT+ (\u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0430\u044F \u043F\u043E\u0441\u043B\u0435 NEXT \u0444\u0438\u0433\u0443\u0440\u0430 \u043F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0435\u0442\u0441\u044F \u043D\u0435\u043A\u043E\u0442\u043E\u0440\u043E\u0435 \u0432\u0440\u0435\u043C\u044F), \u0437\u0430\u0440\u0430\u0431\u043E\u0442\u043E\u043A x2 (\u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0430\u044F \u0437\u0430\u0432\u0435\u0440\u0448\u0451\u043D\u043D\u0430\u044F \u043E\u0447\u0438\u0441\u0442\u043A\u0430 \u043B\u0438\u043D\u0438\u0438 \u043F\u043B\u0430\u0442\u0438\u0442 \u0434\u0432\u043E\u0439\u043D\u043E\u0439 \u0437\u0430\u0440\u0430\u0431\u043E\u0442\u043E\u043A \u0432 \u043A\u043E\u0448\u0435\u043B\u0451\u043A) \u0438 \u0437\u0430\u0440\u044F\u0434 \u0431\u043E\u043C\u0431\u044B (\u0441\u043B\u0435\u0434\u0443\u044E\u0449\u0430\u044F \u0444\u0438\u0433\u0443\u0440\u0430 \u0433\u0430\u0440\u0430\u043D\u0442\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u043E \u043F\u043E\u044F\u0432\u043B\u044F\u0435\u0442\u0441\u044F \u0441 \u044F\u043D\u0442\u0430\u0440\u043D\u043E\u0439 \u0431\u043E\u043C\u0431\u043E-\u043C\u0435\u0442\u043A\u043E\u0439). \u0422\u0430\u043F \u043F\u043E \u0447\u0438\u043F\u0443 \u0432 \u043B\u043E\u0442\u043A\u0435 \u0430\u043A\u0442\u0438\u0432\u0438\u0440\u0443\u0435\u0442 \u044D\u0444\u0444\u0435\u043A\u0442; \u043E\u0434\u043D\u043E\u0432\u0440\u0435\u043C\u0435\u043D\u043D\u043E \u0430\u043A\u0442\u0438\u0432\u0435\u043D \u0442\u043E\u043B\u044C\u043A\u043E \u043E\u0434\u0438\u043D \u044D\u0444\u0444\u0435\u043A\u0442 \u043A\u0430\u0436\u0434\u043E\u0433\u043E \u0442\u0438\u043F\u0430. \u041F\u043E\u0434\u0430\u0440\u043A\u0438 \u043D\u0438\u043A\u043E\u0433\u0434\u0430 \u043D\u0435 \u0430\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0437\u0438\u0440\u0443\u044E\u0442 \u0434\u0432\u0438\u0436\u0435\u043D\u0438\u0435: \u043A\u0430\u0436\u0434\u044B\u0439 \u044D\u0444\u0444\u0435\u043A\u0442 - \u043F\u0440\u043E \u0432\u0440\u0435\u043C\u044F, \u044D\u043A\u043E\u043D\u043E\u043C\u0438\u043A\u0443, \u043F\u0440\u0435\u0434\u043F\u0440\u043E\u0441\u043C\u043E\u0442\u0440 \u0438\u043B\u0438 \u043C\u0435\u0442\u043A\u0443, \u043D\u043E \u043D\u0438\u043A\u043E\u0433\u0434\u0430 \u043D\u0435 \u0434\u0432\u0438\u0433\u0430\u0435\u0442 \u0444\u0438\u0433\u0443\u0440\u044B \u0437\u0430 \u0432\u0430\u0441. \u0412\u0441\u0435\u0433\u0434\u0430 \u0432\u043A\u043B\u044E\u0447\u0435\u043D\u043E - \u043F\u0435\u0440\u0435\u043A\u043B\u044E\u0447\u0430\u0442\u0435\u043B\u044F \u043D\u0435\u0442.", en: "Clearing a line can drop a gift: a small present that lands in the gift tray. The higher the level, the more often gifts fall. There are four kinds: slow-mo (gravity slows for a short window), NEXT+ preview (the piece after the next one shows for a while), earn x2 (the next completed clear pays double wallet earn) and bomb charge (the next piece is guaranteed to appear with an amber bomb mark). Tap a chip in the tray to activate its effect; only one effect of each type can be active at a time. Gifts never automate movement: every effect is about time, economy, preview or marking - never about moving pieces for you. Always on - there is no toggle.", uk: "\u041E\u0447\u0438\u0449\u0435\u043D\u043D\u044F \u043B\u0456\u043D\u0456\u0457 \u043C\u043E\u0436\u0435 \u0432\u0438\u043F\u0443\u0441\u0442\u0438\u0442\u0438 \u043F\u043E\u0434\u0430\u0440\u0443\u043D\u043E\u043A - \u043F\u0440\u0435\u0437\u0435\u043D\u0442, \u044F\u043A\u0438\u0439 \u043F\u043E\u0442\u0440\u0430\u043F\u043B\u044F\u0454 \u0434\u043E \u043B\u043E\u0442\u043A\u0430 \u043F\u043E\u0434\u0430\u0440\u0443\u043D\u043A\u0456\u0432. \u0427\u0438\u043C \u0432\u0438\u0449\u0438\u0439 \u0440\u0456\u0432\u0435\u043D\u044C, \u0442\u0438\u043C \u0447\u0430\u0441\u0442\u0456\u0448\u0435 \u043F\u0430\u0434\u0430\u044E\u0442\u044C \u043F\u043E\u0434\u0430\u0440\u0443\u043D\u043A\u0438. \u0427\u043E\u0442\u0438\u0440\u0438 \u0432\u0438\u0434\u0438: \u0443\u043F\u043E\u0432\u0456\u043B\u044C\u043D\u0435\u043D\u043D\u044F (\u0433\u0440\u0430\u0432\u0456\u0442\u0430\u0446\u0456\u044F \u0441\u043F\u043E\u0432\u0456\u043B\u044C\u043D\u044E\u0454\u0442\u044C\u0441\u044F \u043D\u0430 \u043A\u043E\u0440\u043E\u0442\u043A\u0438\u0439 \u0447\u0430\u0441), \u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456\u0439 \u043F\u0435\u0440\u0435\u0433\u043B\u044F\u0434 NEXT+ (\u0444\u0456\u0433\u0443\u0440\u0430 \u043F\u0456\u0441\u043B\u044F NEXT \u043F\u043E\u043A\u0430\u0437\u0443\u0454\u0442\u044C\u0441\u044F \u043F\u0435\u0432\u043D\u0438\u0439 \u0447\u0430\u0441), \u0437\u0430\u0440\u043E\u0431\u0456\u0442\u043E\u043A x2 (\u043D\u0430\u0441\u0442\u0443\u043F\u043D\u0435 \u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043D\u0435 \u043E\u0447\u0438\u0449\u0435\u043D\u043D\u044F \u043B\u0456\u043D\u0456\u0457 \u043F\u043B\u0430\u0442\u0438\u0442\u044C \u043F\u043E\u0434\u0432\u0456\u0439\u043D\u0438\u0439 \u0437\u0430\u0440\u043E\u0431\u0456\u0442\u043E\u043A \u0443 \u0433\u0430\u043C\u0430\u043D\u0435\u0446\u044C) \u0456 \u0437\u0430\u0440\u044F\u0434 \u0431\u043E\u043C\u0431\u0438 (\u043D\u0430\u0441\u0442\u0443\u043F\u043D\u0430 \u0444\u0456\u0433\u0443\u0440\u0430 \u0433\u0430\u0440\u0430\u043D\u0442\u043E\u0432\u0430\u043D\u043E \u0437'\u044F\u0432\u043B\u044F\u0454\u0442\u044C\u0441\u044F \u0437 \u0431\u0443\u0440\u0448\u0442\u0438\u043D\u043E\u0432\u043E\u044E \u0431\u043E\u043C\u0431\u043E-\u043F\u043E\u0437\u043D\u0430\u0447\u043A\u043E\u044E). \u0422\u0430\u043F \u043F\u043E \u0447\u0438\u043F\u0443 \u0432 \u043B\u043E\u0442\u043A\u0443 \u0430\u043A\u0442\u0438\u0432\u0443\u0454 \u0435\u0444\u0435\u043A\u0442; \u043E\u0434\u043D\u043E\u0447\u0430\u0441\u043D\u043E \u0430\u043A\u0442\u0438\u0432\u043D\u0438\u0439 \u043B\u0438\u0448\u0435 \u043E\u0434\u0438\u043D \u0435\u0444\u0435\u043A\u0442 \u043A\u043E\u0436\u043D\u043E\u0433\u043E \u0442\u0438\u043F\u0443. \u041F\u043E\u0434\u0430\u0440\u0443\u043D\u043A\u0438 \u043D\u0456\u043A\u043E\u043B\u0438 \u043D\u0435 \u0430\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0437\u0443\u044E\u0442\u044C \u0440\u0443\u0445: \u043A\u043E\u0436\u0435\u043D \u0435\u0444\u0435\u043A\u0442 - \u043F\u0440\u043E \u0447\u0430\u0441, \u0435\u043A\u043E\u043D\u043E\u043C\u0456\u043A\u0443, \u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456\u0439 \u043F\u0435\u0440\u0435\u0433\u043B\u044F\u0434 \u0447\u0438 \u043F\u043E\u0437\u043D\u0430\u0447\u043A\u0443, \u0430\u043B\u0435 \u043D\u0456\u043A\u043E\u043B\u0438 \u043D\u0435 \u0440\u0443\u0445\u0430\u0454 \u0444\u0456\u0433\u0443\u0440\u0438 \u0437\u0430 \u0432\u0430\u0441. \u0417\u0430\u0432\u0436\u0434\u0438 \u0443\u0432\u0456\u043C\u043A\u043D\u0435\u043D\u043E - \u043F\u0435\u0440\u0435\u043C\u0438\u043A\u0430\u0447\u0430 \u043D\u0435\u043C\u0430\u0454.", de: "Wird eine Linie gel\xF6scht, kann ein Geschenk fallen: ein kleines Pr\xE4sent, das in der Geschenke-Schale landet. Je h\xF6her das Level, desto h\xE4ufiger Geschenke fallen. Es gibt vier Arten: Zeitlupe (die Schwerkraft verlangsamt sich f\xFCr ein kurzes Fenster), NEXT+-Vorschau (die Figur nach der n\xE4chsten wird eine Weile angezeigt), Verdienst x2 (die n\xE4chste abgeschlossene Linienl\xF6schung zahlt den doppelten Beutel-Verdienst) und Bombenladung (die n\xE4chste Figur erscheint garantiert mit bernsteinfarbener Bomben-Markierung). Ein Tippen auf einen Chip in der Schale aktiviert den Effekt; gleichzeitig ist pro Typ nur ein Effekt aktiv. Geschenke automatisieren niemals die Bewegung - jeder Effekt betrifft Zeit, \xD6konomie, Vorschau oder Markierung, nie die Bewegung der Figuren f\xFCr dich. Immer an - es gibt keinen Schalter.", fr: "Compl\xE9ter une ligne peut faire tomber un cadeau : un petit pr\xE9sent qui atterrit dans le plateau \xE0 cadeaux. Plus le niveau est \xE9lev\xE9, plus les cadeaux tombent souvent. Quatre types : ralenti (la gravit\xE9 ralentit pendant une br\xE8ve fen\xEAtre), pr\xE9visualisation NEXT+ (la pi\xE8ce suivant la suivante s'affiche un moment), gain x2 (la prochaine compl\xE9tion de ligne paie le double du gain du portefeuille) et charge de bombe (la pi\xE8ce suivante appara\xEEt avec une marque ambr\xE9e de bombe garantie). Tapoter une puce du plateau active son effet ; un seul effet de chaque type peut \xEAtre actif \xE0 la fois. Les cadeaux n'automatisent jamais les mouvements : chaque effet concerne le temps, l'\xE9conomie, la pr\xE9visualisation ou une marque - jamais le d\xE9placement des pi\xE8ces pour vous. Toujours actif - il n'y a pas d'interrupteur.", es: "Limpiar una l\xEDnea puede dejar caer un regalo: un peque\xF1o presente que aterriza en la bandeja de regalos. Cuanto m\xE1s alto el nivel, m\xE1s seguidos caen los regalos. Hay cuatro tipos: c\xE1mara lenta (la gravedad se ralentiza durante una ventana corta), vista previa NEXT+ (la pieza siguiente a la siguiente se muestra un rato), ganar x2 (la siguiente limpieza completada paga el doble de ganancia del monedero) y carga de bomba (la siguiente pieza aparece con una marca \xE1mbar de bomba garantizada). Tocar una ficha de la bandeja activa su efecto; solo puede haber un efecto activo de cada tipo a la vez. Los regalos nunca automatizan el movimiento: cada efecto trata sobre tiempo, econom\xEDa, vista previa o marcas - nunca sobre mover piezas por ti. Siempre activado - no hay interruptor.", pt: "Limpar uma linha pode derrubar um presente: um pequeno presente que cai na bandeja de presentes. Quanto maior o n\xEDvel, mais presentes caem. H\xE1 quatro tipos: c\xE2mera lenta (a gravidade desacelera por uma breve janela), pr\xE9-visualiza\xE7\xE3o NEXT+ (a pe\xE7a seguinte \xE0 pr\xF3xima \xE9 mostrada por um tempo), ganho x2 (a pr\xF3xima limpeza conclu\xEDda paga o dobro do ganho da carteira) e carga de bomba (a pr\xF3xima pe\xE7a surge com uma marca \xE2mbar de bomba garantida). Tocar um chip na bandeja ativa o efeito; no m\xE1ximo um efeito de cada tipo ativo por vez. Presentes nunca automatizam o movimento: cada efeito \xE9 sobre tempo, economia, pr\xE9-visualiza\xE7\xE3o ou marca - nunca sobre mover pe\xE7as por voc\xEA. Sempre ligado - n\xE3o h\xE1 alternador.", tr: "Bir sat\u0131r\u0131 temizlemek bir hediye d\xFC\u015F\xFCrebilir: hediye tepsisine d\xFC\u015Fen k\xFC\xE7\xFCk bir kutu. Seviye y\xFCkseldik\xE7e hediyeler daha s\u0131k d\xFC\u015Fer. D\xF6rt t\xFCr\xFC var: a\u011F\u0131r \xE7ekim (yer\xE7ekli\u011Fi k\u0131sa bir pencere boyunca yava\u015Flar), NEXT+ \xF6nizleme (sonraki par\xE7adan sonraki par\xE7a bir s\xFCre g\xF6sterilir), kazan\xE7 x2 (tamamlanan sonraki temizlik c\xFCzdandaki kazanc\u0131 iki kat \xF6der) ve bomba y\xFCklemesi (sonraki par\xE7a garantili kehribar bomba i\u015Faretli do\u011Far). Tepsideki bir \xE7ipe dokunmak etkisini etkinle\u015Ftirir; her t\xFCrden ayn\u0131 anda yaln\u0131zca bir etki etkin olabilir. Hediyeler hareketi hi\xE7 otomatikle\u015Ftirmez - her etki zaman, ekonomi, \xF6nizleme veya i\u015Faretle ilgilidir, par\xE7alar\u0131 senin ad\u0131na hareket ettirmekle asla de\u011Fil. Her zaman a\xE7\u0131k - d\xFC\u011Fme yok.", zh: "\u6D88\u884C\u53EF\u80FD\u6389\u4E0B\u793C\u7269\uFF1A\u4E00\u4E2A\u843D\u8FDB\u793C\u7269\u6258\u76D8\u7684\u5C0F\u793C\u76D2\u3002\u7B49\u7EA7\u8D8A\u9AD8\uFF0C\u793C\u7269\u6389\u5F97\u8D8A\u9891\u7E41\u3002\u5171\u56DB\u79CD\u7C7B\u578B\uFF1A\u6162\u52A8\u4F5C\uFF08\u91CD\u529B\u5728\u77ED\u6682\u65F6\u95F4\u5185\u51CF\u6162\uFF09\u3001NEXT+ \u9884\u89C8\uFF08NEXT \u4E4B\u540E\u7684\u65B9\u5757\u4F1A\u663E\u793A\u4E00\u4F1A\u513F\uFF09\u3001\u6536\u76CA x2\uFF08\u4E0B\u4E00\u6B21\u5B8C\u6210\u7684\u6D88\u884C\u652F\u4ED8\u53CC\u500D\u94B1\u5305\u6536\u76CA\uFF09\u548C\u70B8\u5F39\u5145\u80FD\uFF08\u4E0B\u4E00\u4E2A\u65B9\u5757\u4FDD\u8BC1\u5E26\u7425\u73C0\u8272\u70B8\u5F39\u6807\u8BB0\u51FA\u73B0\uFF09\u3002\u70B9\u51FB\u6258\u76D8\u4E2D\u7684\u82AF\u7247\u53EF\u6FC0\u6D3B\u5176\u6548\u679C\uFF1B\u540C\u4E00\u7C7B\u578B\u540C\u65F6\u53EA\u80FD\u6709\u4E00\u4E2A\u6FC0\u6D3B\u6548\u679C\u3002\u793C\u7269\u4ECE\u4E0D\u81EA\u52A8\u5316\u79FB\u52A8\uFF1A\u6BCF\u4E2A\u6548\u679C\u90FD\u5173\u4E8E\u65F6\u95F4\u3001\u7ECF\u6D4E\u3001\u9884\u89C8\u6216\u6807\u8BB0\uFF0C\u800C\u4ECE\u4E0D\u5E2E\u4F60\u79FB\u52A8\u65B9\u5757\u3002\u59CB\u7EC8\u5F00\u542F\u2014\u2014\u6CA1\u6709\u5F00\u5173\u3002", ja: "\u5217\u3092\u6D88\u3059\u3068\u3001\u30AE\u30D5\u30C8\u30C8\u30EC\u30A4\u306B\u843D\u3061\u308B\u5C0F\u3055\u306A\u30D7\u30EC\u30BC\u30F3\u30C8\u304C\u53D6\u5F97\u3067\u304D\u308B\u3053\u3068\u304C\u3042\u308A\u307E\u3059\u3002\u30EC\u30D9\u30EB\u304C\u4E0A\u304C\u308C\u3070\u3001\u30D7\u30EC\u30BC\u30F3\u30C8\u306F\u307B\u3069\u307B\u3069\u843D\u3061\u307E\u3059\u3002\u7A2E\u985E\u306F\u56DB\u3064\u3042\u308A\u307E\u3059\uFF1A\u30B9\u30ED\u30FC\u30E2\uFF08\u77ED\u3044\u9593\u91CD\u529B\u304C\u9045\u304F\u306A\u308B\uFF09\u3001NEXT+ \u4E88\u89A7\uFF08NEXT \u306E\u6B21\u306E\u30D4\u30FC\u30B9\u304C\u4E00\u6642\u9593\u8868\u793A\u3055\u308C\u308B\uFF09\u3001\u7372\u5F97 x2\uFF08\u6B21\u306B\u5B8C\u6210\u3059\u308B\u6D88\u3057\u304C\u30A6\u30A9\u30EC\u30C3\u30C8\u7372\u5F97\u3092 2 \u500D\u306B\u3057\u3066\u652F\u6255\u3044\u307E\u3059\uFF09\u3001\u30DC\u30E0\u5145\u96FB\uFF08\u6B21\u306E\u30D4\u30FC\u30B9\u306F\u4FDD\u8A3C\u306E\u30A2\u30F3\u30D0\u30FC\u30DE\u30FC\u30AF\u4ED8\u304D\u3067\u767B\u5834\u3059\u308B\uFF09\u3002\u30C8\u30EC\u30A4\u306E\u30C1\u30C3\u30D7\u3092\u30BF\u30C3\u30D7\u3059\u308B\u3068\u3001\u305D\u306E\u52B9\u679C\u304C\u767A\u751F\u3059\u308B\uFF1B\u540C\u3058\u7A2E\u985E\u306E\u52B9\u679C\u306F\u540C\u6642\u306B\u4E00\u3064\u3060\u3051\u30A2\u30AF\u30C6\u30A3\u30D6\u306B\u306A\u308A\u307E\u3059\u3002\u30D7\u30EC\u30BC\u30F3\u30C8\u306F\u7D76\u306B\u79FB\u52D5\u3092\u81EA\u52D5\u5316\u3057\u307E\u305B\u3093\uFF1A\u3059\u3079\u3066\u306E\u52B9\u679C\u306F\u6642\u9593\u3001\u7D4C\u6E08\u3001\u4E88\u89A7\u307E\u305F\u306F\u30DE\u30FC\u30AF\u306B\u95A2\u3059\u308B\u3082\u306E\u3067\u3001\u3042\u306A\u305F\u306E\u4EE3\u308F\u308A\u306B\u30D4\u30FC\u30B9\u3092\u52D5\u304B\u3059\u3053\u3068\u306F\u307E\u305B\u3093\u3002\u5E38\u306B\u30AA\u30F3 - \u5207\u308A\u66FF\u3048\u306F\u3042\u308A\u307E\u305B\u3093\u3002", it: "Pulire una riga pu\xF2 far cadere un regalo: un piccolo pacco che atterra nel vassoio dei regali. Pi\xF9 alto \xE8 il livello, pi\xF9 spesso cadono regali. Ci sono quattro tipi: rallentatore (la gravit\xE0 rallenta per una breve finestra), anteprima NEXT+ (il pezzo dopo quello successivo viene mostrato per un po'), guadagno x2 (la prossima pulizia completata paga il doppio del guadagno del portafoglio) e carica bomba (il pezzo successivo appare con una marca ambrata di bomba garantita). Toccare un chip nel vassoio attiva il suo effetto; \xE8 attivo al massimo un effetto per tipo alla volta. I regali non automatizzano mai il movimento: ogni effetto riguarda tempo, economia, anteprima o marche - mai lo spostamento dei pezzi per te. Sempre attivo - non c'\xE8 nessun interruttore." },
       // extend: GODZILLA: (GHLP, owner GO 2027-01-01, idea 7) the help explainer
       // of the built-in marking mechanic: what the L/J mark means and what the
       // arrival does on a marked line close. NO toggle exists anywhere (owner
@@ -3935,6 +4237,8 @@ at init and on every language switch. -->
       setT("helpBombPiece", "help.bombPiece");
       setT("helpStickT", "help.stickT");
       setT("helpStick", "help.stick");
+      setT("helpGiftsT", "help.giftsT");
+      setT("helpGifts", "help.gifts");
       setT("helpControlsT", "help.controlsT");
       setT("helpControls", "help.controls");
       setT("helpScoringT", "help.scoringT");
@@ -4499,6 +4803,7 @@ at init and on every language switch. -->
       updateItemUi: () => updateItemUI(),
       fxReset: () => {
         fxReset();
+        updateGiftUI();
         if (FX) {
           fx.bootAt = performance.now();
           fx.hueFrom = fx.hueTo = fx.curHue = S.level * 137 % 360;
@@ -4561,7 +4866,20 @@ at init and on every language switch. -->
       startClearSim(S, rows, tspin, parts, SIM_DT2);
     }
     function finishClear2() {
+      const earn2Due = !!S.giftEarn2Due;
+      const walletBefore = S.walletPts;
+      const rowsBefore = S.anim && S.anim.rows ? S.anim.rows : null;
       finishClear(S, PLAY_HOOKS);
+      if (earn2Due && FX && !S.replaying && !tapePlay && S.walletPts > walletBefore) {
+        fx.dbg.giftEarn2Fx++;
+        let py = ROWS * CELL / 2;
+        if (rowsBefore && rowsBefore.length) {
+          let sy = 0;
+          for (const y of rowsBefore) sy += y;
+          py = sy / rowsBefore.length * CELL + CELL / 2;
+        }
+        fxPopupAdd(COLS * CELL / 2, Math.max(24, py - 40), "EARN x2");
+      }
     }
     function lock3() {
       lock(S, PLAY_HOOKS);
@@ -4734,6 +5052,14 @@ at init and on every language switch. -->
         const t2 = tNow - fx.stickGenFx.t0;
         if (t2 < 0 || t2 >= 170) fx.stickGenFx.t0 = 0;
       }
+      if (FX && fx.giftDrop.t0) {
+        const t2 = tNow - fx.giftDrop.t0;
+        if (t2 < 0 || t2 >= GIFT_DROP_MS) fx.giftDrop.t0 = 0;
+      }
+      const giftPrevNow = (S.giftPreviewUntilTick | 0) > S.simTick;
+      if (FX && giftPrevNow && !giftPreviewActive) giftPreviewFxAt = tNow;
+      giftPreviewActive = giftPrevNow;
+      updateGiftUI();
       if (FX && fx.bombWave.t0) {
         const t2 = tNow - fx.bombWave.t0;
         if (t2 < 0 || t2 >= 280) fx.bombWave.t0 = 0;
@@ -5458,6 +5784,23 @@ at init and on every language switch. -->
         });
         if (wrapped) nctx.restore();
       });
+      if (queueIn === void 0 && (S.giftPreviewUntilTick | 0) > S.simTick) {
+        const hx = NW / 3, hw = NW / 3;
+        let ha = 0.85;
+        if (FX) {
+          const pt = performance.now() - giftPreviewFxAt;
+          const pe = pt <= 0 ? 0 : pt >= GIFT_PREVIEW_RAMP_MS ? 1 : 1 - Math.pow(1 - pt / GIFT_PREVIEW_RAMP_MS, 3);
+          ha = 0.25 + 0.6 * pe;
+        }
+        nctx.globalAlpha = ha;
+        nctx.fillStyle = GIFT_C.next;
+        nctx.fillRect(hx + 2, 2, hw - 4, 1.5);
+        nctx.fillRect(hx + 2, NH - 3.5, hw - 4, 1.5);
+        nctx.fillRect(hx + 1, 2, 1.5, NH - 4);
+        nctx.fillRect(hx + hw - 2.5, 2, 1.5, NH - 4);
+        nctx.globalAlpha = 1;
+        if (FX) fx.dbg.giftPreviewDrawn++;
+      }
     }
     function drawRewindSweep(tNow) {
       if (FX && fx.rewindFx.t0) {
@@ -5740,6 +6083,26 @@ at init and on every language switch. -->
             bctx.fillRect(nx * CELL, ny * CELL, CELL - 1, CELL - 1);
         }
         bctx.globalAlpha = 1;
+      }
+      if (!FX && giftStatic.pending) {
+        giftStatic.pending = false;
+        drawGiftIcon(
+          bctx,
+          COLS * CELL / 2,
+          giftStatic.y * CELL + CELL / 2,
+          GIFT_C[giftStatic.gift] || GIFT_RIBBON,
+          0.9
+        );
+      }
+      if (FX && fx.giftDrop.t0) {
+        const t2 = tNow - fx.giftDrop.t0;
+        if (t2 >= 0 && t2 < GIFT_DROP_MS) {
+          const q = t2 / GIFT_DROP_MS;
+          const y0 = fx.giftDrop.y0 * CELL + CELL / 2;
+          const gy = y0 + (ROWS * CELL - GIFT_ICON - y0) * q * q;
+          const ga = q < 0.7 ? 1 : 1 - (q - 0.7) / 0.3;
+          drawGiftIcon(bctx, COLS * CELL / 2, gy, GIFT_C[fx.giftDrop.gift] || GIFT_RIBBON, ga);
+        }
       }
       if (FX && fx.lockN > 0) {
         bctx.globalCompositeOperation = "lighter";
@@ -6633,6 +6996,67 @@ at init and on every language switch. -->
     const railRewindCountEl = document.getElementById("railRewindCount");
     const railRewindPriceEl = document.getElementById("railRewindPrice");
     const rewindClockEl = document.getElementById("rewindClock");
+    const giftTrayEl = document.getElementById("giftTray");
+    const giftSlowCueEl = document.getElementById("giftSlowCue");
+    const giftChipEls = [];
+    for (let i = 0; i < 6; i++) giftChipEls.push(document.getElementById("giftChip" + i));
+    for (let i = 0; i < giftChipEls.length; i++) {
+      const el = giftChipEls[i];
+      if (el && el.addEventListener) el.addEventListener("click", () => giftTap(i));
+    }
+    const giftChipTypes = ["", "", "", "", "", ""];
+    const giftRenderedTray = ["", "", "", "", "", ""];
+    let giftRenderedSlow = false;
+    function updateGiftUI() {
+      if (!giftTrayEl || !giftTrayEl.classList) return;
+      const tray = Array.isArray(S.giftTray) ? S.giftTray : [];
+      const slowOn = !!(S.slowMo && S.simTick < S.slowMo.untilTick);
+      let changed = slowOn !== giftRenderedSlow;
+      if (!changed) {
+        for (let i = 0; i < 6; i++) {
+          if ((tray[i] || "") !== giftRenderedTray[i]) {
+            changed = true;
+            break;
+          }
+        }
+      }
+      if (!changed) return;
+      for (let i = 0; i < 6; i++) giftRenderedTray[i] = tray[i] || "";
+      giftRenderedSlow = slowOn;
+      for (let i = 0; i < giftChipEls.length; i++) {
+        const el = giftChipEls[i];
+        if (!el || !el.classList) continue;
+        const type = tray[i] || "";
+        if (type !== giftChipTypes[i]) {
+          if (giftChipTypes[i]) el.classList.remove("gift-c-" + giftChipTypes[i]);
+          if (type) el.classList.add("gift-c-" + type);
+          giftChipTypes[i] = type;
+        }
+        if (type) {
+          el.textContent = GIFT_GLYPH[type] || "";
+          if (el.setAttribute) el.setAttribute("aria-label", GIFT_NAME[type] || "Gift");
+          el.classList.remove("hidden");
+        } else {
+          el.textContent = "";
+          el.classList.add("hidden");
+        }
+      }
+      if (giftSlowCueEl && giftSlowCueEl.classList)
+        giftSlowCueEl.classList.toggle("hidden", !slowOn);
+      giftTrayEl.classList.toggle("hidden", tray.length === 0 && !slowOn);
+    }
+    function giftTap(i) {
+      if (!S.running || S.gameOver || S.replaying) return;
+      const tray = Array.isArray(S.giftTray) ? S.giftTray : [];
+      const type = tray[i];
+      if (!type) return;
+      const r = giftActivateSim(S, type, logAct2);
+      if (r === "ignored" || r === "active") {
+        const el = giftChipEls[i];
+        if (el) flashDeny(el);
+      }
+      updateGiftUI();
+    }
     let rewindDenyT0 = 0;
     let rewindDenyText = "";
     function updateRewindPriceTag() {
