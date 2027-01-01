@@ -1085,13 +1085,18 @@ at init and on every language switch. -->
     }));
   }
   function lockSim(S) {
+    let inBoard = 0;
+    for (let y = 0; y < S.cur.m.length; y++)
+      for (let x = 0; x < S.cur.m[y].length; x++)
+        if (S.cur.m[y][x] && S.cur.y + y >= 0) inBoard++;
+    if (inBoard === 0) return { full: [], tspinLock: false, topped: true };
     const tspinLock = detectTspinLock(S);
     stampPiece(S);
     const full = fullRows(gridView(S));
     emit(S, "lock", full);
     if (full.length && isDepth(S)) S.comboStreak++;
     else S.comboStreak = 0;
-    return { full, tspinLock };
+    return { full, tspinLock, topped: false };
   }
   function landAndLockSim(S) {
     S.cur.y = dropY(gridView(S), S.cur.m, S.cur.x, S.cur.y);
@@ -1473,6 +1478,10 @@ at init and on every language switch. -->
     h.drain();
     S.cur = null;
     h.lockTween();
+    if (res.topped) {
+      endGame(S, h);
+      return;
+    }
     if (res.full.length) h.clearRows(res.full, res.tspinLock);
     else spawn2(S, h);
   }
@@ -1576,6 +1585,10 @@ at init and on every language switch. -->
     const rb = rewindRings.get(S);
     return rb ? rb.entries.length : 0;
   }
+  function ringPending(S) {
+    const rb = rewindRings.get(S);
+    return rb ? rb.pend : 0;
+  }
   var REWIND_PIECES_DEFAULT = 5;
   var REWIND_PRICE_DEFAULT = 500;
   var REWIND_CAP_DEFAULT = 5;
@@ -1611,9 +1624,11 @@ at init and on every language switch. -->
     const rb = rewindRings.get(S);
     if (!rb || rb.entries.length < 2) return false;
     const want = Number.isFinite(Number(depth)) ? Math.floor(Number(depth)) : rewindPieces();
-    const d = Math.max(1, Math.min(want, rb.entries.length - 1));
-    const target = rb.entries[rb.entries.length - 1 - d];
-    rb.pend = d;
+    const liveLen = rb.entries.length - rb.pend;
+    const d = Math.max(1, Math.min(want, Math.max(1, liveLen - 1)));
+    const ti = Math.max(0, liveLen - 1 - d);
+    const target = rb.entries[ti];
+    rb.pend = rb.entries.length - 1 - ti;
     const winEntries = S.actLog.slice(target.logLen);
     logAct(S, "R:" + d);
     const keepLog = S.actLog;
@@ -1780,6 +1795,10 @@ at init and on every language switch. -->
       removed,
       bomb,
       cut,
+      // extend: FIX-BURST: the rows this use's compaction COMPLETED (the
+      // startClearSim rows above; [] when none) - the cause tag the shell needs
+      // to build the lock-path-identical clear-burst parts at drain time
+      cleared: full,
       bbox: { x0, y0, x1, y1 },
       // debris family epicenter: bomb = radial shatter from the bbox center,
       // cutter = sideways slivers (no epicenter)
@@ -2388,6 +2407,8 @@ at init and on every language switch. -->
             }
             if (anyWob) fx.dbg.settleWobble++;
           }
+          if (d.cleared && d.cleared.length && S.anim && !S.anim.parts.length)
+            S.anim.parts = buildClearParts(S.anim.rows);
         }
       }
     }
@@ -2661,20 +2682,23 @@ at init and on every language switch. -->
       }
       return f.score === S.score;
     }
-    function tapeStart(depth, ringDepthBefore) {
+    function tapeStart(depth, ringDepthBefore, pendBefore) {
       tapePlay = null;
       tapeCurRef = S.cur;
       if (!FX) return;
       const rd = Number.isFinite(ringDepthBefore) ? Math.floor(ringDepthBefore) : ringDepth(S);
       const kv = knob("rewindPieces");
-      const knobN = Number.isFinite(kv) ? Math.max(1, Math.min(6, Math.floor(kv))) : 5;
+      const knobN = Number.isFinite(kv) ? Math.max(1, Math.min(5, Math.floor(kv))) : 5;
       const want = Number.isFinite(Number(depth)) ? Math.floor(Number(depth)) : knobN;
-      const d = Math.max(1, Math.min(want, rd - 1));
+      const pendB = Number.isFinite(pendBefore) ? Math.max(0, Math.floor(pendBefore)) : 0;
+      const live = Math.max(1, rd - pendB);
+      const d = Math.max(1, Math.min(want, Math.max(1, live - 1)));
       if (tapeMarks.length < d + 1) {
         tapeMismatchHit();
         return;
       }
-      const markIdx = tapeMarks.length - 1 - d;
+      const ti = Math.max(0, live - 1 - d);
+      const markIdx = Math.max(0, tapeMarks.length - rd + ti);
       const to = tapeMarks[markIdx].frameIndex;
       const frame = tapeFrames[to];
       if (!frame || !tapeFrameMatchesS(frame)) {
@@ -3187,7 +3211,7 @@ at init and on every language switch. -->
       setT("helpScoringT", "help.scoringT");
       setT("helpScoring", "help.scoring");
       const rwPiecesKnob = knob("rewindPieces");
-      const rwHelpPieces = Number.isFinite(rwPiecesKnob) ? Math.max(1, Math.min(6, Math.floor(rwPiecesKnob))) : 5;
+      const rwHelpPieces = Number.isFinite(rwPiecesKnob) ? Math.max(1, Math.min(5, Math.floor(rwPiecesKnob))) : 5;
       const rwCapKnob = knob("rewindChargeCap");
       const rwHelpCap = Number.isFinite(rwCapKnob) && rwCapKnob > 0 ? Math.floor(rwCapKnob) : 5;
       setT("helpRewindT", "help.rewindT");
@@ -5359,12 +5383,13 @@ at init and on every language switch. -->
     }
     function rewindTap(depth) {
       if (!S.running) return { ok: false, reason: "not-running" };
-      const n = Number.isFinite(Number(depth)) ? Math.max(1, Math.min(6, Math.floor(Number(depth)))) : void 0;
+      const n = Number.isFinite(Number(depth)) ? Math.max(1, Math.min(5, Math.floor(Number(depth)))) : void 0;
       if (S.rewindCharges < 1) {
         if (ringDepth(S) < 2) return { ok: false, reason: "no-history" };
         if (!buyRewindCharge(S, { walletSpend })) return { ok: false, reason: "buy-denied" };
       }
       const ringBefore = ringDepth(S);
+      const pendBefore = ringPending(S);
       const ok = rewind(S, { setDirty: (v) => {
         bestDirty = v;
       } }, n);
@@ -5373,7 +5398,7 @@ at init and on every language switch. -->
         updateHud();
         walletFlushSave();
         fxRewind();
-        tapeStart(n, ringBefore);
+        tapeStart(n, ringBefore, pendBefore);
         tapeScoreTick();
       }
       return { ok };
