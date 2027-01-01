@@ -343,11 +343,16 @@
   a normal-flow sibling between <main> and the control bar: it can NEVER
   cover the game field (owner invariant «игровое окно не должно закрываться»;
   controls stay the bottom bar, info stays the header). Hidden while idle
-  (.hidden - no dead space): main is flex:1/min-height:0, so the row's
-  height is absorbed there and fit() re-scales the board - the zero-scroll
-  invariant holds. Chips are compact pictogram buttons (one 26px row, the
-  per-type family hues); the slow-mo cue is a STATIC hourglass (never a
-  loop/ambient - spec s6). Transform-only press feedback (the rail family):
+  (the .hidden CLASS is the idle state) - extend: QUALITY-POLISH: (GIFT-POLISH b)
+  the row RESERVES its height in every state (the min-height band + the
+  ID-scoped .hidden override hide via VISIBILITY, not display): show/hide
+  never reflows and never re-scales the board (the old display:none collapse
+  made the boardbox ResizeObserver re-scale TWICE per slow-mo use - the
+  pop-in). main stays flex:1/min-height:0 and absorbs the reserved band -
+  the zero-scroll invariant holds. Chips are compact pictogram buttons (one
+  40px row, the per-type family hues); the slow-mo cue is a STATIC hourglass
+  (never a loop/ambient - spec s6) rendered as a STATUS pill, never a chip
+  (QUALITY-POLISH a). Transform-only press feedback (the rail family):
   the row never resizes or reflows on a press. */
   .gift-tray {
     flex: none; display: flex; align-items: center; justify-content: center;
@@ -391,6 +396,39 @@
   .gift-c-next { border-color: #5eead4; color: #d8fff6; }
   .gift-c-x2 { border-color: #fbbf24; color: #fff7d6; }
   .gift-c-bomb { border-color: #e0763a; color: #ffe4d1; }
+  /* extend: QUALITY-POLISH: (GIFT-POLISH a, playtest-cycle wf_e810cc36f3c59b8a
+  minor - ATTRIBUTION) the slow-mo cue is a STATUS indicator, NOT a gift chip:
+  the markup ships the chip-family classes verbatim (the scenario-200 leg-(a)
+  byte pin), but this ID rule out-specifies .gift-chip on every axis that
+  reads "tappable chip" - the fixed 40x40 square becomes a compact auto-sized
+  PILL, the panel background becomes the slow-family indigo tint, the pointer
+  cursor becomes default and the press-scale is off (#giftSlowCue:active).
+  Pill vs square: the cue can never be mistaken for a spendable chip again
+  (the attribution confusion). The hue stays the slow-family indigo (time =
+  rewind indigo, spec s1) - a status badge, not a button. Static: no
+  animation, visible at FX=0 (the juice contract). */
+  #giftSlowCue {
+    width: auto; height: auto; padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(122, 108, 224, 0.16);
+    font-size: 12px; line-height: 1.2;
+    cursor: default;
+  }
+  #giftSlowCue:active { transform: none; }
+  /* extend: QUALITY-POLISH: (GIFT-POLISH b, same cycle minor - POP-IN) the
+  tray row RESERVES its height in every state so show/hide never reflows:
+  the row used to collapse via .hidden (display:none) while idle, so main
+  gained/lost the row height and the boardbox ResizeObserver re-scaled the
+  board TWICE per slow-mo use. Now min-height keeps the 40px chip band laid
+  out while idle and the ID-scoped .hidden override swaps display:none for
+  visibility:hidden (the box stays; only the paint hides). Show/hide never
+  changes boardbox geometry -> no reflow, no rescale. Layout invariants
+  hold: normal-flow band between main and controls (never covers the
+  field), zero-scroll (main flex:1/min-height:0 absorbs the reserved
+  band), and the GLOBAL .hidden contract is untouched - this override is
+  ID-scoped to the tray row, every other element hides exactly as before. */
+  #giftTray { min-height: 40px; }
+  #giftTray.hidden { display: flex !important; visibility: hidden; }
   /* TT3 §7 (time travel): the rewind clock overlay. TRANSIENT FX picture -
   absolute inside .boardwrap, pointer-events OFF (it can never intercept a tap
   or shift layout: zero-scroll invariant). The spin is keyed by .rw-anim,
@@ -553,6 +591,12 @@ the slow-mo cue = a STATIC hourglass shown while the slow-mo window is active
 (never a loop/ambient - spec s6). Tap a chip = the gift activation (player
 input, logged "G:<type>"; the sim never automates movement). -->
 <div id="giftTray" class="gift-tray hidden">
+  <!-- extend: QUALITY-POLISH: (GIFT-POLISH a) the cue keeps the chip-family
+  classes in the markup (the scenario-200 leg-(a) byte pin) but the
+  #giftSlowCue ID rule above restyles it as a STATUS pill - never the
+  40x40 chip square (the attribution fix). The row itself reserves its
+  height (GIFT-POLISH b: #giftTray min-height + the visibility-based idle
+  override) - the show/hide cycle never rescales the board. -->
   <span id="giftSlowCue" class="gift-chip gift-c-slow hidden" aria-hidden="true">&#8987;</span>
   <!-- extend: GIFTS-UXFIX: (FIX2, playtest minor 2027-01-01) the STATIC x2
   armed cue - the mirror of the slow-mo hourglass: shown while earn x2 is
