@@ -2173,6 +2173,7 @@ at init and on every language switch. -->
   function snapshotState(S) {
     const snap = {};
     for (const key of Object.keys(S)) {
+      if (key === "lastTime" || key === "acc" || key === "renderFlag") continue;
       snap[key] = structuredClone(S[key]);
     }
     return snap;
