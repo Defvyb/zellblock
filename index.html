@@ -2239,6 +2239,43 @@ at init and on every language switch. -->
     function drainEvents() {
       const q = S.events;
       S.events = [];
+      if (FX && !S.replaying && !tapePlay) {
+        let touchedN = 0;
+        for (const ev of q) {
+          if (ev.type !== "cellMoved") continue;
+          const id = ev.data.id;
+          let h = id & SETTLE_AGG_CAP - 1;
+          while (aggKeys[h] !== 0 && aggKeys[h] !== id) h = h + 1 & SETTLE_AGG_CAP - 1;
+          if (aggKeys[h] === 0) {
+            aggKeys[h] = id;
+            aggDisp[h] = 0;
+            aggTouched[touchedN++] = h;
+          }
+          aggDisp[h] += (ev.data.to - ev.data.from) / COLS;
+          aggLast[h] = ev.data.to;
+        }
+        if (touchedN) {
+          settleDelta.fill(0);
+          let n = 0;
+          for (let i = 0; i < touchedN; i++) {
+            const h = aggTouched[i];
+            const d = aggDisp[h], to = aggLast[h];
+            aggKeys[h] = 0;
+            aggDisp[h] = 0;
+            if (d <= 0) continue;
+            const x = to % COLS, newY = (to - x) / COLS;
+            const oldY = newY - d;
+            if (oldY < 0 || n >= SETTLE_CAP) continue;
+            settleX[n] = x;
+            settleOldY[n] = oldY;
+            settleNewY[n] = newY;
+            n++;
+          }
+          settleN = n;
+          settleT0 = performance.now();
+          if (n) fx.dbg.settleLive++;
+        }
+      }
       for (const ev of q) {
         if (ev.type === "lock") {
           const full = ev.data;
@@ -2254,6 +2291,23 @@ at init and on every language switch. -->
           }
           if (FX) {
             fxLockSquash();
+            if (S.cur && !S.replaying) {
+              let pn = 0;
+              const m = S.cur.m, pcx = S.cur.x, pcy = S.cur.y;
+              for (let ry = 0; ry < m.length; ry++) {
+                const prow = m[ry];
+                for (let rx = 0; rx < prow.length; rx++) {
+                  if (prow[rx] && pcy + ry >= 0 && pn < PIECE_SETTLE_CAP) {
+                    pieceSettleX[pn] = pcx + rx;
+                    pieceSettleY[pn] = pcy + ry;
+                    pn++;
+                  }
+                }
+              }
+              pieceSettleN = pn;
+              pieceSettleT0 = performance.now();
+              fx.dbg.settlePiece++;
+            }
             if (!full.length) fx.comboN = 0;
             if (fx.waveOn && fx.lockFx) {
               fx.waveOn = false;
@@ -2464,6 +2518,10 @@ at init and on every language switch. -->
         settleWobble: 0,
         refuse: 0,
         badgeBump: 0,
+        // extend: IDEA6: the live collapse settle + piece landing settle firing
+        // counters - both move ONLY under FX>0, at their arming moments
+        settleLive: 0,
+        settlePiece: 0,
         // TT3 (time travel): the rewind-FX firing counters - they move ONLY
         // under FX>0 (the FX=0 static-icon path writes no counters at all),
         // so the scenario-31/32 "every counter zero" pins cover them too.
@@ -2522,6 +2580,40 @@ at init and on every language switch. -->
       // written by fxRewind() and read ONLY by draw(); t0 === 0 means idle.
       rewindFx: { t0: 0 }
     };
+    const SETTLE_MS = 300;
+    const SETTLE_CAP = ROWS * COLS;
+    const settleX = new Int32Array(SETTLE_CAP);
+    const settleOldY = new Int32Array(SETTLE_CAP);
+    const settleNewY = new Int32Array(SETTLE_CAP);
+    const settleDelta = new Float32Array(ROWS * COLS);
+    let settleN = 0, settleT0 = 0;
+    const SETTLE_AGG_CAP = 512;
+    const aggKeys = new Int32Array(SETTLE_AGG_CAP);
+    const aggDisp = new Int32Array(SETTLE_AGG_CAP);
+    const aggLast = new Int32Array(SETTLE_AGG_CAP);
+    const aggTouched = new Int32Array(SETTLE_AGG_CAP);
+    const PIECE_SETTLE_MS = 130;
+    const PIECE_SETTLE_AMP = 3;
+    const PIECE_SETTLE_CAP = 8;
+    const pieceSettleX = new Int32Array(PIECE_SETTLE_CAP);
+    const pieceSettleY = new Int32Array(PIECE_SETTLE_CAP);
+    let pieceSettleN = 0, pieceSettleT0 = 0;
+    const settleDrawDbg = { cells: 0, lastDy: 0, sampleY: 0, sampleCy: 0, pieceCells: 0, pieceSampleOff: 0 };
+    const SETTLE_U1 = 0.7, SETTLE_E1 = 0.9;
+    const SETTLE_M1 = 2 * SETTLE_E1 / SETTLE_U1;
+    function fallEase(u) {
+      if (u <= 0) return 0;
+      if (u >= 1) return 1;
+      if (u < SETTLE_U1) return SETTLE_E1 / (SETTLE_U1 * SETTLE_U1) * u * u;
+      const v = (u - SETTLE_U1) / (1 - SETTLE_U1);
+      const h00 = 2 * v * v * v - 3 * v * v + 1, h10 = v * v * v - 2 * v * v + v;
+      return SETTLE_E1 * h00 + SETTLE_M1 * (1 - SETTLE_U1) * h10 + (1 - h00);
+    }
+    function fxInPieceSettle(x, y) {
+      for (let i = 0; i < pieceSettleN; i++)
+        if (pieceSettleX[i] === x && pieceSettleY[i] === y) return true;
+      return false;
+    }
     const rwFeed = [];
     function rwPlaying() {
       return !!(FX && tapePlay && performance.now() - tapePlay.t0 < tapePlay.dur);
@@ -2822,6 +2914,11 @@ at init and on every language switch. -->
       fx.cutFx.t0 = 0;
       fx.refuseFx.t0 = 0;
       fx.rewindFx.t0 = 0;
+      settleN = 0;
+      settleT0 = 0;
+      settleDelta.fill(0);
+      pieceSettleN = 0;
+      pieceSettleT0 = 0;
       rwFeed.length = 0;
       tapeClear();
       tapePlay = null;
@@ -3943,6 +4040,21 @@ at init and on every language switch. -->
           } else fx.wobOff[i] = 0;
         }
       }
+      if (FX && settleN > 0) {
+        const st = tNow - settleT0;
+        if (st < 0 || st >= SETTLE_MS) {
+          settleN = 0;
+          settleDelta.fill(0);
+        } else {
+          const e = fallEase(st / SETTLE_MS);
+          for (let i = 0; i < settleN; i++)
+            settleDelta[settleNewY[i] * COLS + settleX[i]] = (settleOldY[i] - settleNewY[i]) * (1 - e);
+        }
+      }
+      if (FX && pieceSettleN > 0) {
+        const pt = tNow - pieceSettleT0;
+        if (pt < 0 || pt >= PIECE_SETTLE_MS) pieceSettleN = 0;
+      }
       if (FX && fx.palT0) {
         const t2 = tNow - fx.palT0;
         if (t2 >= 800) {
@@ -4625,6 +4737,19 @@ at init and on every language switch. -->
       const bootLineA = bg.bootLineA, overDotA = bg.overDotA;
       const shook = bg.shook;
       const wobOn = FX && punchS === 1;
+      const settleOn = FX && settleN > 0 && tNow - settleT0 >= 0 && tNow - settleT0 < SETTLE_MS;
+      const pieceSettleOn = FX && pieceSettleN > 0 && tNow - pieceSettleT0 >= 0 && tNow - pieceSettleT0 < PIECE_SETTLE_MS;
+      settleDrawDbg.cells = 0;
+      settleDrawDbg.lastDy = 0;
+      settleDrawDbg.sampleY = 0;
+      settleDrawDbg.sampleCy = 0;
+      settleDrawDbg.pieceCells = 0;
+      settleDrawDbg.pieceSampleOff = 0;
+      let pieceOffPx = 0;
+      if (pieceSettleOn) {
+        const pq = (tNow - pieceSettleT0) / PIECE_SETTLE_MS;
+        pieceOffPx = -PIECE_SETTLE_AMP * (1 - pq) * (1 - pq) * (1 - pq);
+      }
       let squash = null;
       if (FX && fx.lockFx) {
         const lt = tNow - fx.lockFx.t0;
@@ -4650,14 +4775,35 @@ at init and on every language switch. -->
           const q = squash / 100;
           const sv = q < 0.5 ? 1 - 0.4 * q : q < 0.8 ? 0.8 + 0.25 * ((q - 0.5) / 0.3) : 1.05 - 0.05 * ((q - 0.8) / 0.2);
           const w = (CELL - 1) * (1.6 - 0.6 * sv), h = (CELL - 1) * sv;
-          const cx = bx + (CELL - 1) / 2, yb = y * CELL + (CELL - 1);
+          const sqOff = pieceSettleOn && fxInPieceSettle(x, y) ? pieceOffPx : 0;
+          if (sqOff !== 0) {
+            settleDrawDbg.pieceCells++;
+            if (settleDrawDbg.pieceCells === 1) settleDrawDbg.pieceSampleOff = sqOff;
+          }
+          const cx = bx + (CELL - 1) / 2, yb = y * CELL + (CELL - 1) + sqOff;
           bctx.globalAlpha = FX;
           bctx.fillStyle = v;
           bctx.fillRect(cx - w / 2, yb - h, w, h);
           bctx.fillStyle = "rgba(255,255,255,.18)";
           bctx.fillRect(cx - w / 2, yb - h, w, 3);
           bctx.globalAlpha = 1;
-        } else cell(bctx, bx, y * CELL, v, CELL);
+        } else {
+          const sOn = settleOn && settleDelta[idx] !== 0;
+          const pOn = !sOn && pieceSettleOn && fxInPieceSettle(x, y);
+          const cy = sOn ? (y + settleDelta[idx]) * CELL : pOn ? y * CELL + pieceOffPx : y * CELL;
+          if (sOn) {
+            settleDrawDbg.cells++;
+            settleDrawDbg.lastDy = settleDelta[idx];
+            if (settleDrawDbg.cells === 1) {
+              settleDrawDbg.sampleY = y;
+              settleDrawDbg.sampleCy = cy;
+            }
+          } else if (pOn) {
+            settleDrawDbg.pieceCells++;
+            if (settleDrawDbg.pieceCells === 1) settleDrawDbg.pieceSampleOff = pieceOffPx;
+          }
+          cell(bctx, bx, cy, v, CELL);
+        }
       }
       if (FX && fx.lockN > 0) {
         bctx.globalCompositeOperation = "lighter";
