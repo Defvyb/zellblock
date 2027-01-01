@@ -878,7 +878,8 @@ at init and on every language switch. -->
     // locks cleared under the OLD clear-bound semantics) preserves the old
     // effective fire frequency (~0.025 triggers/run) now that EVERY mark
     // fires; the fixture-based ratio (rG = 0/2, n=2) would zero the feature.
-    godzillaMarkChance: 4e-3,
+    godzillaMarkChance: 0.17,
+    // FB2-BALANCE: owner «я годзилу за матч ниразу не видел» - probe-measured visible rate (pure-AUTO band 70/80/52.5% at 40+40 seeded matches)
     // extend: BOMBPIECE: (owner GO 2027-01-01, idea 1, SECOND in the re-ranked
     // queue): the probability that ANY SPAWN (any piece type - «in the normal
     // flow», spec §7.1) arrives marked as a "bomb piece". The mark is a PURE
@@ -898,7 +899,8 @@ at init and on every language switch. -->
     // trust) - the probe formula cannot produce a number, so the owner's
     // starting point 0.004 is KEPT (zeroing would kill the owner-mandated
     // feature); the playtest cycle may tune it.
-    bombPieceChance: 4e-3,
+    bombPieceChance: 0.035,
+    // FB2-BALANCE: probe-measured visible rate (same probe sweep as godzillaMarkChance)
     // extend: SPECIALSTICK: (owner GO 2027-01-01, idea 2, next in the re-ranked
     // queue): the SPECIAL STICK mechanic (spec reports/qwen-runs/
     // SPECIALSTICK-SPEC.md). stickTriggerChance = the probability that a SNUG
@@ -923,7 +925,8 @@ at init and on every language switch. -->
     // balance judgment: 0.12 -> 0.02 - at ~3.6 I-locks/run that keeps the
     // rare-treat philosophy (~0.07 chains/run vs ~0.43 at 0.12) while the
     // feature stays alive. The playtest cycle may tune it.
-    stickTriggerChance: 0.02,
+    stickTriggerChance: 0.18,
+    // FB2-BALANCE: probe-measured visible rate (same probe sweep as godzillaMarkChance)
     // extend: SPECIALSTICK: the stick-vs-bomb choice of a special-stick
     // generation: stickChoiceValue(seed, genOrd) < stickStickChance => the
     // chain continues with ANOTHER special stick; otherwise the bomb side
@@ -2666,7 +2669,7 @@ at init and on every language switch. -->
   // levels/classic.json
   var classic_default = {
     id: "classic",
-    version: 1,
+    version: 2,
     boardPreset: "10x20",
     specials: [],
     goals: [],
@@ -2677,7 +2680,7 @@ at init and on every language switch. -->
   // levels/sprint.json
   var sprint_default = {
     id: "sprint",
-    version: 1,
+    version: 2,
     boardPreset: "10x20",
     specials: [],
     goals: [],
@@ -2688,7 +2691,7 @@ at init and on every language switch. -->
   // levels/daily.json
   var daily_default = {
     id: "daily",
-    version: 1,
+    version: 2,
     boardPreset: "10x20",
     specials: [],
     goals: [],
